@@ -1,0 +1,80 @@
+"""Exercise the interactive Slack installer paths in throwaway wikis."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+ARCHIVE = ("ingest-slack", "refresh-slack", "slackdump", "slackdump-source", "slackdump-sqlite3")
+
+
+class SlackSetupTest(unittest.TestCase):
+    def test_interactive_setup(self):
+        for agent in ("codex", "claude"):
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                scripts = root / "scripts"
+                for directory in (agent, "wiki", "lib"):
+                    shutil.copytree(SCRIPTS / directory, scripts / directory)
+                sources = scripts / "optional-skills"
+                for name in ("ingest-slack", "send-slack"):
+                    shutil.copytree(SCRIPTS / "optional-skills" / name, sources / name)
+                # A third skill sorts between the pair in the ordinary glob.
+                other = sources / "middle"
+                other.mkdir()
+                (other / "SKILL.md").write_text("---\nname: middle\ndescription: Fixture\n---\n")
+                target = root / ("skills" if agent == "codex" else ".claude/skills")
+                sender = target / "send-slack/SKILL.md"
+                env_file = root / ".llm-wiki/slack/send-slack.env"
+
+                def run(*answers):
+                    result = subprocess.run(
+                        ["bash", str(scripts / agent / "setup.sh")], cwd=root,
+                        input="\n".join(answers) + "\n", text=True,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    return result.stdout
+
+                output = run("", "n", "i", "n", "y", "n", "n")
+                self.assertLess(output.index("Directories: send-slack"), output.index("Directories: middle"))
+                self.assertIn("Missing Slack archive skills", output)
+                self.assertFalse(sender.exists())
+                self.assertFalse(env_file.exists())
+
+                run("n", "i", "y", "n", "n")
+                for name in ARCHIVE:
+                    self.assertTrue((target / name / "SKILL.md").is_file(), name)
+                self.assertFalse(sender.exists())
+
+                output = run("n", "i", "y", "n")
+                self.assertNotIn("Missing Slack archive skills", output)
+                self.assertTrue(sender.exists())
+                env_file.write_text("preserve webhook settings\n")
+                config = target / "ingest-slack/config.md"
+                config.write_text("preserve archive settings\n")
+
+                missing = target / "refresh-slack/SKILL.md"
+                missing.unlink()
+                sender.write_text("previous sender version\n")
+                run("n", "u", "n", "y", "n")
+                self.assertEqual(sender.read_text(), "previous sender version\n")
+                template = sources / "ingest-slack/refresh-slack/SKILL.md"
+                template.rename(template.with_suffix(".disabled"))
+                output = run("n", "u", "n", "y", "y")
+                self.assertIn("Skipped send-slack", output)
+                self.assertEqual(sender.read_text(), "previous sender version\n")
+
+                template.with_suffix(".disabled").rename(template)
+                output = run("n", "u", "n", "y", "y")
+                self.assertIn("Missing Slack archive skills: refresh-slack\n", output)
+                self.assertTrue(missing.is_file())
+                self.assertEqual(sender.read_bytes(), (sources / "send-slack/SKILL.md").read_bytes())
+                self.assertEqual(env_file.read_text(), "preserve webhook settings\n")
+                self.assertEqual(config.read_text(), "preserve archive settings\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

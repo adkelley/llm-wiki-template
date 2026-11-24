@@ -5,13 +5,6 @@ fi
 
 repo_root=""
 
-slack_skill_names=(
-  "ingest-slack"
-  "slackdump"
-  "slackdump-source"
-  "slackdump-sqlite3"
-)
-
 yes_no_prompt() {
   local prompt="$1"
   local response
@@ -764,36 +757,6 @@ is_valid_skill_dir() {
 }
 
 
-is_slack_bundle_dir() {
-  local dir="$1"
-  local skill_name
-
-  [ "$(basename "$dir")" == "ingest-slack" ] || return 1
-  [ -d "$dir" ] || return 1
-
-  for skill_name in "${slack_skill_names[@]}"; do
-    if [ "$skill_name" == "ingest-slack" ]; then
-      [ -f "$dir/SKILL.md" ] || return 1
-    else
-      [ -f "$dir/$skill_name/SKILL.md" ] || return 1
-    fi
-  done
-  [ -f "$dir/refresh-slack/SKILL.md" ] || return 1
-  return 0
-}
-
-slack_bundle_has_installed_skill() {
-  local target_skills_dir="$1"
-
-  for skill_name in "${slack_skill_names[@]}"; do
-    if [ -f "$target_skills_dir/$skill_name/SKILL.md" ]; then
-      return 0
-    fi
-  done
-
-  return 1
-}
-
 read_skill_metadata() {
   local skill_md="$1"
 
@@ -860,24 +823,6 @@ update_existing_skill() {
 
   sync_skill_files "$skill_path" "$destination_path" true
   echo "Updated $skill_name files"
-}
-
-install_or_update_slack_bundle() {
-  local bundle_path="$1"
-  local target_skills_dir="$2"
-  local preserve_config="$3"
-
-  local skill_name
-  for skill_name in "${slack_skill_names[@]}"; do
-    local skill_path="$bundle_path/$skill_name"
-    local destination_path="$target_skills_dir/$skill_name"
-
-    if [ "$preserve_config" == "true" ]; then
-      update_existing_skill "$skill_path" "$destination_path" "$skill_name"
-    else
-      install_new_skill "$skill_path" "$destination_path" "$skill_name"
-    fi
-  done
 }
 
 sync_skill_files() {
@@ -1021,13 +966,11 @@ install_optional_skills() {
   local metadata
   local skill_display_name
   local skill_description
-  local index
+  local item_name
   local any_existing
   local all_existing
   local metadata_skill_path
-  local item_base_path
   local -a item_skill_names=()
-  local -a item_skill_paths=()
   local -a item_destination_paths=()
   local domain_file="$repo_root/CLAUDE.md"
 
@@ -1064,45 +1007,45 @@ install_optional_skills() {
       ;;
   esac
 
+  source "$repo_root/scripts/lib/slack-skills.sh"
+  local -a ordered_paths=()
   for skill_path in "$source_skills_dir"/*; do
-    item_skill_names=()
-    item_skill_paths=()
-    item_destination_paths=()
-    item_base_path="$skill_path"
+    if [ "$skill_path" = "$source_skills_dir/send-slack" ]; then continue; fi
+    ordered_paths+=("$skill_path")
+    if [ "$skill_path" = "$source_skills_dir/ingest-slack" ]; then
+      ordered_paths+=("$source_skills_dir/send-slack")
+    fi
+  done
+  if [ ! -d "$source_skills_dir/ingest-slack" ]; then
+    ordered_paths+=("$source_skills_dir/send-slack")
+  fi
 
-    if is_valid_skill_dir "$skill_path"; then
-      skill_name="$(basename "$skill_path")"
-      item_skill_names+=("$skill_name")
-      item_skill_paths+=("$skill_path")
-      item_destination_paths+=("$target_skills_dir/$skill_name")
-      skill_display_name=""
-      skill_description=""
-      metadata_skill_path="$skill_path"
-      found_any=true
-    elif is_slack_bundle_dir "$skill_path"; then
-      for skill_name in "${slack_skill_names[@]}"; do
-        item_skill_names+=("$skill_name")
-        if [ "$skill_name" == "ingest-slack" ]; then
-          item_skill_paths+=("$skill_path")
-        else
-          item_skill_paths+=("$skill_path/$skill_name")
-        fi
-        item_destination_paths+=("$target_skills_dir/$skill_name")
-      done
+  for skill_path in "${ordered_paths[@]}"; do
+    is_valid_skill_dir "$skill_path" || continue
+    skill_name="$(basename "$skill_path")"
+    found_any=true
+    skill_display_name=""
+    metadata_skill_path="$skill_path"
+    item_skill_names=("$skill_name")
+    if [ "$skill_name" = ingest-slack ]; then
+      item_skill_names=("${slack_skill_names[@]}")
       skill_display_name="Slack archive skills"
       skill_description="Installs ingest-slack, refresh-slack, and three Slackdump supporting skills together."
-      metadata_skill_path="$skill_path"
-      found_any=true
-    else
-      continue
     fi
+    item_destination_paths=()
+    for item_name in "${item_skill_names[@]}"; do
+      item_destination_paths+=("$target_skills_dir/$item_name")
+    done
 
     any_existing=false
     all_existing=true
     for destination_path in "${item_destination_paths[@]}"; do
       if [ -e "$destination_path" ]; then
         any_existing=true
-      else
+      fi
+      if [ "$skill_name" = ingest-slack ] && [ ! -f "$destination_path/SKILL.md" ]; then
+        all_existing=false
+      elif [ ! -e "$destination_path" ]; then
         all_existing=false
       fi
     done
@@ -1142,22 +1085,23 @@ install_optional_skills() {
 
     case "$answer" in
       y|Y|yes|YES)
-        for skill_name in "${item_skill_names[@]}"; do
-          if [ "$skill_display_name" = "Slack archive skills" ] && [ "$skill_name" != "ingest-slack" ]; then
-            skill_path="$item_base_path/$skill_name"
-          elif [ "$skill_display_name" = "Slack archive skills" ]; then
-            skill_path="$item_base_path"
-          else
-            skill_path="$metadata_skill_path"
-          fi
-          destination_path="$target_skills_dir/$skill_name"
-          if [ "$any_existing" = true ]; then
-            update_existing_skill "$skill_path" "$destination_path" "$skill_name"
-          else
-            install_new_skill "$skill_path" "$destination_path" "$skill_name"
-          fi
-          initialize_optional_skill "$skill_name" "$destination_path" "$domain_file"
-        done
+        if [ "$skill_name" = ingest-slack ]; then
+          install_slack_archive_skills "$skill_path" "$target_skills_dir" bundle ||
+            echo "Slack archive installation did not complete." >&2
+          continue
+        fi
+        if [ "$skill_name" = send-slack ] &&
+          ! install_slack_archive_skills "$source_skills_dir/ingest-slack" "$target_skills_dir" prerequisite; then
+          echo "Skipped send-slack because its Slack archive skills are required."
+          continue
+        fi
+        destination_path="$target_skills_dir/$skill_name"
+        if [ "$any_existing" = true ]; then
+          update_existing_skill "$skill_path" "$destination_path" "$skill_name"
+        else
+          install_new_skill "$skill_path" "$destination_path" "$skill_name"
+        fi
+        initialize_optional_skill "$skill_name" "$destination_path" "$domain_file"
         ;;
       q|Q|quit|QUIT)
         echo "Stopped installing optional skills."

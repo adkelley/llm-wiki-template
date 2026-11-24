@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -11,10 +12,15 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import hashlib
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
+try:
+    from datetime import UTC
+except ImportError:  # Python 3.10
+    from datetime import timezone
+
+    UTC = timezone.utc  # noqa: UP017 -- datetime.UTC was added in Python 3.11.
 
 ROOT = Path(__file__).resolve().parents[3]
 INGEST_PATHS = (
@@ -264,7 +270,7 @@ def main(argv=None) -> int:
             "answer_sha256": hashlib.sha256(text.encode()).hexdigest(),
         }
         send_webhook(config["SLACK_WEBHOOK_URL"], text, thread_ts)
-        record["sent_at"] = datetime.now(timezone.utc).isoformat()
+        record["sent_at"] = datetime.now(UTC).isoformat()
         try:
             append_manifest(record)
         except OSError:

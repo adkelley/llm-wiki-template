@@ -11,6 +11,10 @@ recorded in each archive’s local manifest, and presents new messages for LLM
 review. The LLM then creates one source page per message under
 `wiki/sources/`.
 
+Codex and Claude setup offer the Slack archive skills together, followed by
+`send-slack`. You can install ingestion alone. If you select the sender with
+archive skills missing, setup lists them and offers to install them first.
+
 For archive layout, Slackdump preparation, command usage, manifest behavior,
 and the division of responsibilities between the utility and the LLM, see the
 [Slack ingestion guide](wiki/slack/README.md).
