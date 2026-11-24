@@ -2,6 +2,13 @@
 
 This directory contains setup and integration guides for the supported LLM workflows in this repository.
 
+## Sending mail
+
+Codex and Claude setup offer `send-mail` immediately after `ingest-mail`.
+The sender prepares a private draft for one primary recipient with optional
+CCs and attachments, then submits the approved draft through Himalaya.
+See the [send-mail workflow](optional-skills/send-mail/SKILL.md).
+
 ## Slack ingestion
 
 The repository includes an incremental Slack ingestion utility for Slackdump

@@ -835,6 +835,7 @@ sync_skill_files() {
     -a
     --delete
     --exclude 'config.toml'
+    --exclude 'processed.txt'
     --exclude 'state.jsonl'
     --exclude 'last_scan.txt'
     --exclude '__pycache__/'
@@ -1010,14 +1011,22 @@ install_optional_skills() {
   source "$repo_root/scripts/lib/slack-skills.sh"
   local -a ordered_paths=()
   for skill_path in "$source_skills_dir"/*; do
-    if [ "$skill_path" = "$source_skills_dir/send-slack" ]; then continue; fi
+    case "${skill_path##*/}" in
+      send-slack|send-mail) continue ;;
+    esac
     ordered_paths+=("$skill_path")
     if [ "$skill_path" = "$source_skills_dir/ingest-slack" ]; then
       ordered_paths+=("$source_skills_dir/send-slack")
+    elif [ "$skill_path" = "$source_skills_dir/ingest-mail" ]; then
+      ordered_paths+=("$source_skills_dir/send-mail")
     fi
   done
   if [ ! -d "$source_skills_dir/ingest-slack" ]; then
     ordered_paths+=("$source_skills_dir/send-slack")
+  fi
+
+  if [ ! -d "$source_skills_dir/ingest-mail" ]; then
+    ordered_paths+=("$source_skills_dir/send-mail")
   fi
 
   for skill_path in "${ordered_paths[@]}"; do
@@ -1089,6 +1098,15 @@ install_optional_skills() {
           install_slack_archive_skills "$skill_path" "$target_skills_dir" bundle ||
             echo "Slack archive installation did not complete." >&2
           continue
+        fi
+        if [ "$skill_name" = send-mail ] && [ ! -f "$target_skills_dir/ingest-mail/SKILL.md" ]; then
+          if ! yes_no_prompt "Send-mail requires ingest-mail. Install ingest-mail now and continue with send-mail?" ||
+            ! is_valid_skill_dir "$source_skills_dir/ingest-mail" ||
+            ! sync_skill_files "$source_skills_dir/ingest-mail" "$target_skills_dir/ingest-mail" true ||
+            [ ! -f "$target_skills_dir/ingest-mail/SKILL.md" ]; then
+            echo "Skipped send-mail because ingest-mail is required."
+            continue
+          fi
         fi
         if [ "$skill_name" = send-slack ] &&
           ! install_slack_archive_skills "$source_skills_dir/ingest-slack" "$target_skills_dir" prerequisite; then
