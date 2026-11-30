@@ -104,7 +104,15 @@ Do not ask the user to run the helper. The LLM owns this workflow.
 ## Step 2 - Find newly ingestible messages
 
 Run the helper's thread-discovery operation internally for each relevant
-archive. It:
+archive, always with `--no-prompt`:
+
+```bash
+python3 scripts/optional-skills/ingest-slack/slack_ingest.py threads --no-prompt
+```
+
+Without `--no-prompt` the helper waits for an interactive selection and will
+hang when run from an agent shell. The user's selection happens in
+conversation, not in the helper. The operation:
 
 1. loads canonical messages from the SQLite archive;
 2. deduplicates repeated Slackdump session and chunk records;

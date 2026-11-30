@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -919,6 +920,9 @@ def threads_command(args: argparse.Namespace) -> int:
         print_threads(database_path, thread_groups)
         print()
 
+        if args.no_prompt or not sys.stdin.isatty():
+            continue  # listing only
+
         try:
             selection = input(
                 "Select threads to ingest [e.g. 1,3,12], 'all', or 'none': "
@@ -1120,6 +1124,15 @@ def build_parser() -> argparse.ArgumentParser:
             "Group canonical Slack messages into numbered, human-readable "
             "thread candidates for review and selection. Previously recorded "
             "messages are omitted. This command is read-only."
+        ),
+    )
+
+    threads_parser.add_argument(
+        "--no-prompt",
+        action="store_true",
+        help=(
+            "List thread candidates and exit without prompting for a "
+            "selection. Implied when stdin is not a terminal."
         ),
     )
 

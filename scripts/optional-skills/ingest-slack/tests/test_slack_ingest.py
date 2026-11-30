@@ -930,6 +930,26 @@ class SlackIngestTests(unittest.TestCase):
         )
         self.assertIn("standalone | Example Member", rendered)
 
+    def test_threads_command_does_not_prompt_with_no_prompt(self) -> None:
+        database_path = self.create_database()
+        args = slack_ingest.build_parser().parse_args(
+            ["threads", "--no-prompt", "--database", str(database_path)]
+        )
+        with patch("builtins.input", side_effect=AssertionError("prompted")):
+            with patch.object(sys.stdin, "isatty", return_value=True):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(slack_ingest.threads_command(args), 0)
+
+    def test_threads_command_does_not_prompt_without_tty(self) -> None:
+        database_path = self.create_database()
+        args = slack_ingest.build_parser().parse_args(
+            ["threads", "--database", str(database_path)]
+        )
+        with patch("builtins.input", side_effect=AssertionError("prompted")):
+            with patch.object(sys.stdin, "isatty", return_value=False):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(slack_ingest.threads_command(args), 0)
+
     def test_threads_command_filters_thread_groups_by_channel(self) -> None:
         database_path = self.create_database()
         parser = slack_ingest.build_parser()

@@ -132,14 +132,56 @@ def resolve_mentions(text, aliases):
     return MENTION_TOKEN.sub(replace, text)
 
 
-def read_manifest(path: Path = MANIFEST_PATH) -> set[tuple[str, str, str]]:
+def resolve_archive(value: str | Path, raw_dir: Path) -> str:
+    """Normalize an archive path to a resolved absolute POSIX path.
+
+    Relative values may be relative to raw_dir (current identities) or to the
+    repository root (legacy records such as "raw/Slack/...").
+    """
+    path = Path(value)
+    if path.is_absolute():
+        return path.resolve().as_posix()
+    for base in (raw_dir, ROOT):
+        if (base / path).exists():
+            return (base / path).resolve().as_posix()
+    return (raw_dir / path).resolve().as_posix()
+
+
+def handled_key(message, raw_dir: Path) -> tuple[str, str, str]:
+    return (
+        resolve_archive(message.archive_path, raw_dir),
+        message.channel_id,
+        message.message_ts,
+    )
+
+
+def read_manifest(
+    path: Path = MANIFEST_PATH, raw_dir: Path = Path("raw")
+) -> set[tuple[str, str, str]]:
+    """Return resolved (archive, channel, message_ts) keys of answered messages.
+
+    Records without a triggering message (standalone posts, legacy records)
+    cannot be deduped and are skipped. A record that has a message but no
+    archive path is reported with its line number.
+    """
     if not path.exists():
         return set()
     keys = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
+    for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
             record = json.loads(line)
-            keys.add((record["archive_path"], record["channel_id"], record["message_ts"]))
+        except json.JSONDecodeError as error:
+            raise SendSlackError(f"Manifest line {line_no} is not valid JSON: {error}") from error
+        channel = record.get("channel_id")
+        ts = record.get("message_ts")
+        if not (channel and ts):
+            continue
+        archive = record.get("archive_path") or record.get("archive")
+        if not archive:
+            raise SendSlackError(f"Manifest line {line_no} has message_ts but no archive_path")
+        keys.add((resolve_archive(archive, raw_dir), channel, ts))
     return keys
 
 
@@ -150,7 +192,7 @@ def find_candidates(ingest, database, raw_dir, config, validated):
     if len(bot_ids) != 1:
         raise SendSlackError(f"Configured Slack bot name matched {len(bot_ids)} users; expected one")
     messages = ingest.fetch_canonical_messages(database, channel.channel_id)
-    handled = read_manifest()
+    handled = read_manifest(raw_dir=raw_dir)
     groups = ingest.group_messages(messages)
     candidates = []
     for group in groups:
@@ -163,7 +205,7 @@ def find_candidates(ingest, database, raw_dir, config, validated):
         if not matches:
             continue
         trigger = matches[-1]
-        key = ingest.message_key(trigger, raw_dir)
+        key = handled_key(trigger, raw_dir)
         if key in handled:
             continue
         candidates.append({
@@ -248,21 +290,21 @@ def main(argv=None) -> int:
                 raise SendSlackError("Message is not an unanswered bot candidate")
             thread_ts = selected["thread_ts"] or args.message_ts
         else:
-            handled = read_manifest()
+            handled = read_manifest(raw_dir=args.raw_dir)
             thread_ts = None
             if args.message_ts is not None:
                 messages = ingest.fetch_canonical_messages(database, channel.channel_id)
                 target = next((m for m in messages if m.message_ts == args.message_ts), None)
                 if target is None:
                     raise SendSlackError("Reply target is absent from the configured channel")
-                if ingest.message_key(target, args.raw_dir) in handled:
+                if handled_key(target, args.raw_dir) in handled:
                     raise SendSlackError("Reply target already has a recorded response")
                 thread_ts = target.thread_ts or target.message_ts
         if not args.message.strip():
             raise SendSlackError("Message text is empty")
         text = resolve_mentions(args.message, aliases)
         record = {
-            "archive_path": ingest.archive_identity(database, args.raw_dir),
+            "archive_path": resolve_archive(database, args.raw_dir),
             "channel_id": channel.channel_id,
             "message_ts": args.message_ts,
             "thread_ts": thread_ts,
@@ -278,7 +320,8 @@ def main(argv=None) -> int:
         print(json.dumps({"ok": True, "message_ts": args.message_ts}))
         return 0
     except (RuntimeError, ValueError, KeyError, OSError, sqlite3.Error) as error:
-        print(json.dumps({"ok": False, "error": str(error)}))
+        detail = f"missing key {error}" if isinstance(error, KeyError) else str(error)
+        print(json.dumps({"ok": False, "error": detail, "error_type": type(error).__name__}))
         return 1
 
 

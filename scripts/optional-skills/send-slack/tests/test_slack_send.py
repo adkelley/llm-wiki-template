@@ -89,6 +89,27 @@ class WorkflowTests(unittest.TestCase):
         slack_send.append_manifest(record, self.manifest)
         self.assertEqual(json.loads(self.manifest.read_text())["message_ts"], "100.001")
 
+    def test_read_manifest_skips_legacy_and_standalone_records(self):
+        raw = Path(self.temp.name) / "raw"
+        db = raw / "Slack" / "a" / "slackdump.sqlite"
+        db.parent.mkdir(parents=True)
+        db.touch()
+        lines = [
+            {"archive_path": "Slack/a/slackdump.sqlite", "channel_id": "C1", "message_ts": "1.1"},
+            {"archive": "raw/Slack/a/x.sqlite", "answer_sha": "x", "channel_id": "C1"},
+            {"archive_path": str(db), "channel_id": "C1", "message_ts": None, "command": "post"},
+            {"archive_path": str(db), "channel_id": "C1", "message_ts": "2.2"},
+        ]
+        self.manifest.write_text("\n".join(json.dumps(r) for r in lines) + "\n")
+        keys = slack_send.read_manifest(self.manifest, raw)
+        resolved = db.resolve().as_posix()
+        self.assertEqual(keys, {(resolved, "C1", "1.1"), (resolved, "C1", "2.2")})
+
+    def test_read_manifest_reports_line_number_for_missing_archive(self):
+        self.manifest.write_text('{"channel_id": "C1", "message_ts": "1.1"}\n')
+        with self.assertRaisesRegex(slack_send.SendSlackError, "line 1"):
+            slack_send.read_manifest(self.manifest, Path(self.temp.name))
+
     @patch.object(slack_send, "load_config", return_value={
         "SLACK_CHANNEL_ID": "C1",
         "SLACK_CHANNEL_NAME": "alpha",
