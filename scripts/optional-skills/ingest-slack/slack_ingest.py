@@ -735,14 +735,19 @@ def format_message_preview(
     message: SlackMessage,
     author_name: str,
     user_names: dict[str, str] | None = None,
-    max_preview_length: int = 120,
+    max_preview_length: int | None = 120,
 ) -> str:
-    text = " ".join(message.text.split())
-    text = text or "<no text>"
-    text = resolve_slack_mentions(text, user_names)
+    """Render one message; max_preview_length=None keeps the full text."""
+    if max_preview_length is None:
+        text = message.text.strip() or "<no text>"
+        text = resolve_slack_mentions(text, user_names).replace("\n", "\n  ")
+    else:
+        text = " ".join(message.text.split())
+        text = text or "<no text>"
+        text = resolve_slack_mentions(text, user_names)
 
-    if len(text) > max_preview_length:
-        text = text[: max_preview_length - 1].rstrip() + "..."
+        if len(text) > max_preview_length:
+            text = text[: max_preview_length - 1].rstrip() + "..."
 
     if message.is_parent:
         thread_status = "parent"
@@ -758,10 +763,60 @@ def format_message_preview(
     )
 
 
+def message_to_json(
+    message: SlackMessage,
+    user_names: dict[str, str],
+    raw_dir: Path,
+) -> dict:
+    """Machine-readable message with the metadata source pages need."""
+    data = message.data
+    files = [
+        {
+            key: item.get(key)
+            for key in ("id", "name", "title", "mimetype", "filetype", "mode", "size")
+            if item.get(key) is not None
+        }
+        for item in data.get("files") or []
+        if isinstance(item, dict)
+    ]
+    attachments = [
+        {
+            key: item.get(key)
+            for key in ("title", "fallback", "text", "from_url", "service_name")
+            if item.get(key) is not None
+        }
+        for item in data.get("attachments") or []
+        if isinstance(item, dict)
+    ]
+    mentions = [
+        {"user_id": user_id, "name": user_names.get(user_id, user_id)}
+        for user_id in dict.fromkeys(SLACK_MENTION_REGEX.findall(message.text))
+    ]
+    return {
+        "archive_path": archive_identity(message.archive_path, raw_dir),
+        "channel_id": message.channel_id,
+        "message_ts": message.message_ts,
+        "timestamp": format_slack_timestamp(message.message_ts),
+        "thread_ts": message.thread_ts,
+        "is_parent": message.is_parent,
+        "author": message_author(user_names, message),
+        "user_id": data.get("user"),
+        "bot_id": data.get("bot_id"),
+        "subtype": data.get("subtype"),
+        "text": message.text,
+        "text_resolved": resolve_slack_mentions(message.text, user_names),
+        "mentions": mentions,
+        "files": files,
+        "attachments": attachments,
+        "payload_sha256": message_payload_hash(message),
+    }
+
+
 def print_messages(
     database_path: Path,
     messages: list[SlackMessage],
     user_names: dict[str, str] | None = None,
+    full: bool = False,
 ) -> None:
     with open_database(database_path) as connection:
         if user_names is None:
@@ -769,29 +824,61 @@ def print_messages(
 
         for message in messages:
             author_name = message_author(user_names, message)
-            print(format_message_preview(message, author_name, user_names))
+            print(
+                format_message_preview(
+                    message,
+                    author_name,
+                    user_names,
+                    None if full else 120,
+                )
+            )
 
 
 def messages_command(args: argparse.Namespace) -> int:
     database_paths = find_database_paths(args)
+    as_json = getattr(args, "format", "text") == "json"
+    full = getattr(args, "full", False)
 
     if not database_paths:
-        print(f"No Slackdump SQLite archives found under {args.raw_dir} / 'Slack'")
+        if as_json:
+            print(json.dumps({"archives": []}))
+        else:
+            print(f"No Slackdump SQLite archives found under {args.raw_dir} / 'Slack'")
         return 0
 
+    archives = []
     for database_path in database_paths:
         messages = fetch_canonical_messages(database_path, channel_id=args.channel_id)
+
+        if as_json:
+            with open_database(database_path) as connection:
+                user_names = load_user_names(connection)
+            archives.append(
+                {
+                    "database": str(database_path),
+                    "messages": [
+                        message_to_json(m, user_names, args.raw_dir) for m in messages
+                    ],
+                }
+            )
+            continue
 
         print(f"Database: {database_path}")
         print(f"Messages: {len(messages)}")
 
         for message in messages:
-            print_messages(database_path, [message])
+            print_messages(database_path, [message], full=full)
 
+    if as_json:
+        print(json.dumps({"archives": archives}, ensure_ascii=False, indent=2))
     return 0
 
 
-def print_threads(database_path: Path, thread_groups: list[ThreadGroup]) -> None:
+def print_threads(
+    database_path: Path,
+    thread_groups: list[ThreadGroup],
+    full: bool = False,
+) -> None:
     with open_database(database_path) as connection:
         user_names = load_user_names(connection)
 
@@ -828,6 +915,7 @@ def print_threads(database_path: Path, thread_groups: list[ThreadGroup]) -> None
                         message,
                         message_author_name,
                         user_names,
+                        None if full else 120,
                     )
                 )
             print()
@@ -882,11 +970,17 @@ def format_thread_group(database_path: Path, group: ThreadGroup) -> str:
 def threads_command(args: argparse.Namespace) -> int:
     raw_dir = args.raw_dir
     database_paths = find_database_paths(args)
+    as_json = getattr(args, "format", "text") == "json"
+    full = getattr(args, "full", False)
 
     if not database_paths:
-        print(f"No Slackdump SQLite archives found under {raw_dir} / 'Slack'")
+        if as_json:
+            print(json.dumps({"archives": []}))
+        else:
+            print(f"No Slackdump SQLite archives found under {raw_dir} / 'Slack'")
         return 0
 
+    json_archives = []
     for i, database_path in enumerate(database_paths, 1):
         channel_id = args.channel_id
         messages = fetch_canonical_messages(database_path, channel_id=channel_id)
@@ -897,6 +991,29 @@ def threads_command(args: argparse.Namespace) -> int:
         thread_groups = discover_thread_groups(
             messages, ingested_keys, skipped_keys, raw_dir, rules
         )
+
+        if as_json:
+            with open_database(database_path) as connection:
+                user_names = load_user_names(connection)
+            json_archives.append(
+                {
+                    "database": str(database_path),
+                    "thread_groups": [
+                        {
+                            "index": n,
+                            "channel_id": group.messages[0].channel_id,
+                            "thread_ts": group.thread_ts,
+                            "reactivated": group.reactivated,
+                            "messages": [
+                                message_to_json(m, user_names, raw_dir)
+                                for m in group.messages
+                            ],
+                        }
+                        for n, group in enumerate(thread_groups, 1)
+                    ],
+                }
+            )
+            continue
 
         if not thread_groups:
             print(f"Archive {i}: {database_path.parent}")
@@ -917,7 +1034,7 @@ def threads_command(args: argparse.Namespace) -> int:
         else:
             print(f"Channel: {channel.name} ({channel.channel_id})")
         print(f"Thread groups: {len(thread_groups)}")
-        print_threads(database_path, thread_groups)
+        print_threads(database_path, thread_groups, full=full)
         print()
 
         if args.no_prompt or not sys.stdin.isatty():
@@ -948,6 +1065,8 @@ def threads_command(args: argparse.Namespace) -> int:
             print()
             print(format_thread_group(database_path, group))
 
+    if as_json:
+        print(json.dumps({"archives": json_archives}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -1176,6 +1295,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Limit output to messages from this Slack channel (optional).",
     )
 
+    message_parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Print complete message text instead of 120-character previews.",
+    )
+
+    message_parser.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help=(
+            "Output format (default: %(default)s). json emits full text, "
+            "resolved authors and mentions, thread info, files and "
+            "attachments, and never prompts."
+        ),
+    )
+
     threads_parser = subparsers.add_parser(
         "threads",
         help="List thread groups for review and later selection.",
@@ -1272,6 +1408,23 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="PATH",
         help="Generated Markdown source file for the message.",
+    )
+
+    threads_parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Print complete message text instead of 120-character previews.",
+    )
+
+    threads_parser.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help=(
+            "Output format (default: %(default)s). json emits full text, "
+            "resolved authors and mentions, thread info, files and "
+            "attachments, and never prompts."
+        ),
     )
 
     skip_parser = subparsers.add_parser(

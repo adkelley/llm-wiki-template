@@ -1001,6 +1001,51 @@ class SlackIngestTests(unittest.TestCase):
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(slack_ingest.threads_command(args), 0)
 
+    def test_messages_json_includes_resolved_metadata(self) -> None:
+        database_path = self.create_database()
+        args = slack_ingest.build_parser().parse_args(
+            ["messages", "--format", "json", "--database", str(database_path)]
+        )
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(slack_ingest.messages_command(args), 0)
+        payload = json.loads(output.getvalue())
+        messages = payload["archives"][0]["messages"]
+        first = next(m for m in messages if m["message_ts"] == "100.001")
+        for key in ("author", "user_id", "thread_ts", "text", "text_resolved",
+                    "mentions", "files", "attachments", "payload_sha256"):
+            self.assertIn(key, first)
+        self.assertEqual(first["user_id"], "U1")
+        self.assertEqual(first["text"], "parent")
+
+    def test_threads_json_is_machine_readable_and_never_prompts(self) -> None:
+        database_path = self.create_database()
+        args = slack_ingest.build_parser().parse_args(
+            ["threads", "--format", "json", "--database", str(database_path)]
+        )
+        output = io.StringIO()
+        with patch("builtins.input", side_effect=AssertionError("prompted")):
+            with patch.object(sys.stdin, "isatty", return_value=True):
+                with redirect_stdout(output):
+                    self.assertEqual(slack_ingest.threads_command(args), 0)
+        groups = json.loads(output.getvalue())["archives"][0]["thread_groups"]
+        self.assertEqual(len(groups), 2)
+        self.assertEqual([m["message_ts"] for m in groups[0]["messages"]],
+                         ["100.001", "100.002"])
+
+    def test_full_flag_does_not_truncate_long_messages(self) -> None:
+        message = slack_ingest.SlackMessage(
+            archive_path=Path("a.sqlite"), chunk_id=1, session_id=1,
+            chunk_type_id=1, channel_id="C1", message_ts="100.001",
+            thread_ts=None, parent_id=None, is_parent=False,
+            text="word " * 100, data={},
+        )
+        short = slack_ingest.format_message_preview(message, "A")
+        full = slack_ingest.format_message_preview(message, "A", None, None)
+        self.assertTrue(short.endswith("..."))
+        self.assertNotIn("...", full)
+        self.assertGreater(len(full), len(short))
+
     def test_threads_command_filters_thread_groups_by_channel(self) -> None:
         database_path = self.create_database()
         parser = slack_ingest.build_parser()
