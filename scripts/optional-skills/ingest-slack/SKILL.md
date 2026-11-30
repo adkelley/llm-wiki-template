@@ -223,6 +223,19 @@ ingestion. The `record` command creates it automatically. If the LLM needs to
 write `rules.jsonl` or `decisions.jsonl` first, create
 `.llm-wiki/slack/{archive-directory-name}/` before writing those files.
 
+To record a permanent skip, use the helper instead of editing
+`decisions.jsonl` by hand, and only after the user explicitly asks for it
+(for example "don't show this again"). A recommendation you made, or
+"I'll take your recommendation", is not an explicit request: confirm first.
+
+```bash
+python3 scripts/optional-skills/ingest-slack/slack_ingest.py skip \
+  --database PATH --channel-id C123 --message-ts 1787662025.876289 \
+  --reason "bot chatter" --permanent
+# or, for every message currently in a thread:
+#   --thread-ts 1787662025.876289
+```
+
 Do not create a temporary selection manifest for this MVP. Ordinary declines
 mean “defer for now”; only explicit requests such as “don't show this again”
 create exclusions. If a new reply appears in a previously skipped thread, ask

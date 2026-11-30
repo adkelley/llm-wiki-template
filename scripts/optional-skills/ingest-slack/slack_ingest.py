@@ -951,6 +951,65 @@ def threads_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def skip_command(args: argparse.Namespace) -> int:
+    if not args.channel_id.strip():
+        raise ValueError("channel-id must not be empty")
+    if not args.reason.strip():
+        raise ValueError("reason must not be empty")
+    target_ts = args.message_ts or args.thread_ts
+    try:
+        float(target_ts)
+    except ValueError as exc:
+        raise ValueError("timestamp must be a numeric Slack timestamp") from exc
+
+    messages = fetch_canonical_messages(args.database, args.channel_id)
+    if args.thread_ts:
+        targets = [
+            m
+            for m in messages
+            if m.message_ts == args.thread_ts or m.thread_ts == args.thread_ts
+        ]
+    else:
+        targets = [m for m in messages if m.message_ts == args.message_ts]
+    if not targets:
+        raise ValueError(
+            f"Message not found for channel {args.channel_id} and timestamp {target_ts}"
+        )
+
+    raw_dir = args.raw_dir
+    path = decisions_path_from_database(args.database)
+    existing = load_skipped_message_keys(args.database, raw_dir)
+    decided_at = datetime.now(timezone.utc).isoformat()
+    new_records = []
+    for message in targets:
+        key = message_key(message, raw_dir)
+        if key in existing:
+            continue
+        new_records.append(
+            {
+                "archive_path": key[0],
+                "channel_id": key[1],
+                "decided_at": decided_at,
+                "decision": "skip",
+                "message_ts": key[2],
+                "reason": args.reason.strip(),
+                "scope": "message",
+            }
+        )
+
+    if new_records:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            for record in new_records:
+                handle.write(json.dumps(record, sort_keys=True) + "\n")
+    already = len(targets) - len(new_records)
+    print(
+        f"Skipped {len(new_records)} message(s) in {path}"
+        + (f" ({already} already skipped)" if already else "")
+    )
+    return 0
+
+
 def record_command(args: argparse.Namespace) -> int:
     source_path = args.source_path
 
@@ -1215,6 +1274,48 @@ def build_parser() -> argparse.ArgumentParser:
         help="Generated Markdown source file for the message.",
     )
 
+    skip_parser = subparsers.add_parser(
+        "skip",
+        help="Permanently exclude a message or thread from future scans.",
+        description=(
+            "Write permanent skip decisions to decisions.jsonl. Use only "
+            "when the user explicitly asks not to see the message again; "
+            "ordinary declines should simply be deferred."
+        ),
+    )
+    skip_parser.add_argument(
+        "--database", required=True, type=Path, metavar="PATH",
+        help="Slackdump database containing the message.",
+    )
+    skip_parser.add_argument(
+        "--raw-dir", type=Path, default=Path("raw"),
+        help="Raw directory containing the archive (default: %(default)s).",
+    )
+    skip_parser.add_argument(
+        "--channel-id", required=True, type=str, metavar="CHANNEL_ID",
+        help="Slack channel ID where the message was posted.",
+    )
+    target = skip_parser.add_mutually_exclusive_group(required=True)
+    target.add_argument(
+        "--message-ts", type=str, metavar="TIMESTAMP",
+        help="Skip this single message.",
+    )
+    target.add_argument(
+        "--thread-ts", type=str, metavar="TIMESTAMP",
+        help=(
+            "Skip every message currently in this thread (parent and "
+            "replies). Future replies remain discoverable."
+        ),
+    )
+    skip_parser.add_argument(
+        "--reason", required=True, type=str,
+        help="Short reason recorded with the decision.",
+    )
+    skip_parser.add_argument(
+        "--permanent", action="store_true", required=True,
+        help="Confirm the user explicitly asked for a permanent skip.",
+    )
+
     return parser
 
 
@@ -1233,6 +1334,9 @@ def main() -> int:
 
         case "record":
             return record_command(args)
+
+        case "skip":
+            return skip_command(args)
 
         case _:
             parser.error(f"Unknown command: {args.command}")

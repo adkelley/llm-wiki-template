@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -595,6 +595,57 @@ class SlackIngestTests(unittest.TestCase):
             slack_ingest.fetch_canonical_messages(database_path, "C1")[0]
         ))
         self.assertTrue(record["ingested_at"].endswith("Z"))
+
+    def run_skip(self, database_path: Path, *extra: str) -> tuple[int, list[dict]]:
+        original_directory = Path.cwd()
+        os.chdir(self.temporary_directory.name)
+        self.addCleanup(lambda: os.chdir(original_directory))
+        args = slack_ingest.build_parser().parse_args(
+            ["skip", "--database", str(database_path), "--channel-id", "C1",
+             "--reason", "bot chatter", "--permanent", *extra]
+        )
+        with redirect_stdout(io.StringIO()):
+            result = slack_ingest.skip_command(args)
+        path = (
+            Path(".llm-wiki") / "slack" / database_path.parent.name
+            / "decisions.jsonl"
+        )
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        return result, records
+
+    def test_skip_command_records_message_decision(self) -> None:
+        database_path = self.create_database()
+        result, records = self.run_skip(database_path, "--message-ts", "100.002")
+        self.assertEqual(result, 0)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["decision"], "skip")
+        self.assertEqual(records[0]["scope"], "message")
+        self.assertEqual(records[0]["message_ts"], "100.002")
+        self.assertEqual(records[0]["reason"], "bot chatter")
+        self.assertIn("decided_at", records[0])
+        self.assertEqual(
+            slack_ingest.load_skipped_message_keys(database_path, Path("raw")),
+            {(slack_ingest.archive_identity(database_path, Path("raw")), "C1", "100.002")},
+        )
+
+    def test_skip_command_expands_thread_and_is_idempotent(self) -> None:
+        database_path = self.create_database()
+        _, records = self.run_skip(database_path, "--thread-ts", "100.001")
+        self.assertEqual({r["message_ts"] for r in records}, {"100.001", "100.002"})
+        _, records = self.run_skip(database_path, "--thread-ts", "100.001")
+        self.assertEqual(len(records), 2)
+
+    def test_skip_command_rejects_unknown_message(self) -> None:
+        database_path = self.create_database()
+        with self.assertRaises(ValueError):
+            self.run_skip(database_path, "--message-ts", "999.999")
+
+    def test_skip_requires_permanent_flag(self) -> None:
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            slack_ingest.build_parser().parse_args(
+                ["skip", "--database", "x", "--channel-id", "C1",
+                 "--message-ts", "1.1", "--reason", "r"]
+            )
 
     def test_record_command_is_idempotent_for_same_message(self) -> None:
         database_path = self.create_database()
