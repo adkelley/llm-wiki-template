@@ -261,10 +261,19 @@ def build_parser() -> argparse.ArgumentParser:
         sub = subparsers.add_parser(command)
         sub.add_argument("--database", type=Path)
         sub.add_argument("--raw-dir", type=Path, default=ROOT / "raw")
+    send = subparsers.choices["send"]
+    send.add_argument("--message-ts", required=True,
+                      help="Archived message to reply to in its thread")
+    post = subparsers.choices["post"]
+    target = post.add_mutually_exclusive_group(required=True)
+    target.add_argument("--message-ts",
+                        help="Archived message to reply to in its thread")
+    target.add_argument("--top-level", action="store_true",
+                        help="Post a new top-level message (requires --label)")
+    post.add_argument("--label",
+                      help="Why this top-level post is being made; recorded in the manifest")
     for command in ("send", "post"):
         sub = subparsers.choices[command]
-        sub.add_argument("--message-ts", required=command == "send",
-                         help="Archived message to reply to in its thread")
         sub.add_argument("--message", required=True)
         sub.add_argument("--confirm", action="store_true")
     return parser
@@ -275,6 +284,12 @@ def main(argv=None) -> int:
     try:
         if args.command != "candidates" and not args.confirm:
             raise SendSlackError("Sending requires --confirm after conversational confirmation")
+        top_level = getattr(args, "top_level", False)
+        label = (getattr(args, "label", None) or "").strip()
+        if top_level and not label:
+            raise SendSlackError("--top-level requires a non-empty --label")
+        if args.command == "post" and not top_level and label:
+            raise SendSlackError("--label is only used with --top-level")
         ingest = load_ingest_module()
         config = load_config()
         database = discover_database(ingest, args.raw_dir, args.database)
@@ -309,8 +324,11 @@ def main(argv=None) -> int:
             "message_ts": args.message_ts,
             "thread_ts": thread_ts,
             "command": args.command,
+            "trigger": "top-level" if top_level else "reply",
             "answer_sha256": hashlib.sha256(text.encode()).hexdigest(),
         }
+        if top_level:
+            record["label"] = label
         send_webhook(config["SLACK_WEBHOOK_URL"], text, thread_ts)
         record["sent_at"] = datetime.now(UTC).isoformat()
         try:

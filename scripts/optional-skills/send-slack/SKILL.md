@@ -92,11 +92,17 @@ external write.
 Use the helper for every approved delivery. For a bot candidate, use
 `send --message-ts TS`. For another archived message, use
 `post --message-ts TS`. Both reply under the parent of the selected message.
-For a new top-level message, omit `--message-ts` from `post`.
+For a new top-level message, use `post --top-level --label "<why>"`. `post`
+requires exactly one of `--message-ts` or `--top-level`, so a forgotten
+`--message-ts` can no longer become a top-level post by accident.
 
 ```bash
 python3 scripts/optional-skills/send-slack/slack_send.py post \
   --message-ts '1789210991.000123' --message 'Thanks, @example.m.' --confirm
+
+python3 scripts/optional-skills/send-slack/slack_send.py post \
+  --top-level --label 'weekly check-in summary' \
+  --message 'Summary for this week...' --confirm
 ```
 
 Preview the destination, reply target, exact text, and intended recipients
@@ -108,7 +114,8 @@ as one argument without evaluating it as shell code.
 
 Slack accepts the parent timestamp as `thread_ts`. A successful incoming
 webhook response supplies no new message timestamp. The manifest therefore
-stores the archived target timestamp, or null for a top-level post, plus a
+stores the archived target timestamp, or null for a top-level post, a `trigger`
+of `reply` or `top-level` (with the `label` for top-level posts), plus a
 digest of the delivered text. [Slack webhook documentation](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
 
 Treat a successful HTTP response as delivery confirmation. Do not retry an

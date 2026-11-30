@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -133,6 +135,23 @@ class WorkflowTests(unittest.TestCase):
         for name in ("@sam", "@missing"):
             with self.assertRaises(slack_send.SendSlackError):
                 slack_send.resolve_mentions(name, aliases)
+
+    def test_post_requires_exactly_one_target(self):
+        parser = slack_send.build_parser()
+        for argv in (["post", "--message", "hi"],
+                     ["post", "--message-ts", "1.1", "--top-level", "--message", "hi"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parser.parse_args(argv)
+        args = parser.parse_args(["post", "--top-level", "--label", "x", "--message", "hi"])
+        self.assertTrue(args.top_level)
+        self.assertIsNone(args.message_ts)
+
+    def test_top_level_requires_label(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = slack_send.main(["post", "--top-level", "--message", "hi", "--confirm"])
+        self.assertEqual(code, 1)
+        self.assertIn("--label", json.loads(out.getvalue())["error"])
 
     def test_send_requires_confirmation(self):
         self.assertEqual(
