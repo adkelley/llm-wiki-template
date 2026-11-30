@@ -82,6 +82,26 @@ When Slackdump archives are present, the LLM:
 The LLM runs the refresh workflow before reading the archive. Selection is
 handled during the `/scan-raw` conversation.
 
+## Helper commands
+
+The LLM drives `slack_ingest.py`; you normally don't run it yourself. Useful
+options if you do:
+
+- `threads --no-prompt` lists candidates and exits. Without it, `threads` asks
+  for a selection in an interactive terminal. The prompt is skipped
+  automatically when stdin is not a terminal.
+- `threads` and `messages` accept `--full` to print complete message text
+  instead of 120-character previews.
+- `threads` and `messages` accept `--format json` for machine-readable output:
+  full and resolved text, mentions, author (with `author_resolved`, false when
+  only a raw Slack ID is known), `thread_ts`, attachments, and files. Each file
+  has a `local_path` relative to the archive, or `null` when no copy exists
+  under `__uploads/`. JSON mode never prompts.
+- `skip --channel-id ID (--message-ts TS | --thread-ts TS) --reason TEXT
+  --permanent` records a permanent exclusion in `decisions.jsonl`. Use
+  `--thread-ts` to skip every message currently in a thread. Run it only when
+  the user explicitly asks not to see the message again.
+
 Thread replies normally share one source page with their parent and retain
 their Slack thread metadata. Keep separate non-threaded messages separate by
 default. If adjacent messages appear to form one coherent conversation, the
@@ -135,11 +155,11 @@ manifest is mutable LLM Wiki bookkeeping, not Slackdump source material.
 
 The archive-specific state directory is created on demand. `record` creates
 `.llm-wiki/slack/{archive-directory-name}/` automatically when it first writes
-the success manifest. If the LLM writes `rules.jsonl` or `decisions.jsonl`
-before recording a message, it creates that directory first.
+the success manifest. The `skip` command creates the directory the same way. If the LLM writes
+`rules.jsonl` before recording a message, it creates that directory first.
 
-The archive state directory may also contain `decisions.jsonl` for explicit
-permanent message exclusions and `rules.jsonl` for reusable message filters,
+The archive state directory may also contain `decisions.jsonl`, written by the
+`skip` command, for explicit permanent message exclusions and `rules.jsonl` for reusable message filters,
 such as skipping `channel_join` events. A permanent thread skip applies to
 messages currently present; future replies remain discoverable. Ordinary
 declines are deferred and are not recorded as skips. When a new message makes
