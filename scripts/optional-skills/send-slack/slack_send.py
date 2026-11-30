@@ -185,6 +185,27 @@ def read_manifest(
     return keys
 
 
+def find_duplicate_top_level(
+    answer_sha256: str, channel_id: str, path: Path = MANIFEST_PATH
+) -> dict | None:
+    """Return an earlier top-level record with the same text in this channel."""
+    if not path.exists():
+        return None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if record.get("channel_id") != channel_id or record.get("thread_ts"):
+            continue  # other channel, or a threaded reply
+        digest = record.get("answer_sha256") or record.get("answer_sha")
+        if digest == answer_sha256:
+            return record
+    return None
+
+
 def find_candidates(ingest, database, raw_dir, config, validated):
     channel, user_names, aliases = validated
     bot_name = config["SLACK_BOT_NAME"].removeprefix("@").casefold()
@@ -270,6 +291,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Archived message to reply to in its thread")
     target.add_argument("--top-level", action="store_true",
                         help="Post a new top-level message (requires --label)")
+    post.add_argument("--allow-duplicate", action="store_true",
+                      help="Send a top-level post even if identical text was already posted")
     post.add_argument("--label",
                       help="Why this top-level post is being made; recorded in the manifest")
     for command in ("send", "post"):
@@ -329,6 +352,17 @@ def main(argv=None) -> int:
         }
         if top_level:
             record["label"] = label
+            earlier = (
+                None if args.allow_duplicate
+                else find_duplicate_top_level(record["answer_sha256"], channel.channel_id)
+            )
+            if earlier is not None:
+                when = earlier.get("sent_at", "an unknown time")
+                what = earlier.get("label") or "no label"
+                raise SendSlackError(
+                    f"Identical top-level text was already posted at {when} ({what}). "
+                    "Pass --allow-duplicate to send it again."
+                )
         send_webhook(config["SLACK_WEBHOOK_URL"], text, thread_ts)
         record["sent_at"] = datetime.now(UTC).isoformat()
         try:

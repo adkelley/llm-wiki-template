@@ -136,6 +136,23 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaises(slack_send.SendSlackError):
                 slack_send.resolve_mentions(name, aliases)
 
+    def test_find_duplicate_top_level_matches_same_channel_text(self):
+        lines = [
+            {"channel_id": "C1", "thread_ts": "9.9", "answer_sha256": "h"},  # reply
+            {"channel_id": "C2", "thread_ts": None, "answer_sha256": "h"},  # other channel
+            {"channel_id": "C1", "thread_ts": None, "answer_sha256": "other"},
+            {"channel_id": "C1", "answer_sha": "legacy", "sent_at": "t"},  # legacy top-level
+        ]
+        self.manifest.write_text("\n".join(json.dumps(r) for r in lines) + "\n")
+        find = slack_send.find_duplicate_top_level
+        self.assertIsNone(find("h", "C1", self.manifest))
+        self.assertIsNotNone(find("legacy", "C1", self.manifest))
+        record = {"channel_id": "C1", "thread_ts": None, "answer_sha256": "h"}
+        slack_send.append_manifest(record, self.manifest)
+        self.assertEqual(find("h", "C1", self.manifest), record)
+        self.assertIsNone(find("h", "C3", self.manifest))
+        self.assertIsNone(find("h", "C1", Path(self.temp.name) / "missing.jsonl"))
+
     def test_post_requires_exactly_one_target(self):
         parser = slack_send.build_parser()
         for argv in (["post", "--message", "hi"],

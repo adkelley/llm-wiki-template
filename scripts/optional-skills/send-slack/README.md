@@ -68,7 +68,9 @@ Use the helper for every approved delivery. For a bot candidate, use
 `post --message-ts TS`. Both reply under the parent of the selected message.
 For a new top-level message, use `post --top-level --label "<why>"`. `post`
 requires exactly one of `--message-ts` or `--top-level`, so a forgotten
-`--message-ts` can no longer become a top-level post by accident.
+`--message-ts` can no longer become a top-level post by accident. A
+top-level post whose exact text was already posted to the channel is refused;
+pass `--allow-duplicate` only when the user confirms a repeat is intended.
 
 ```bash
 python3 scripts/optional-skills/send-slack/slack_send.py post \
