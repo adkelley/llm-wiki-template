@@ -115,6 +115,9 @@ resolved author names and mentions, `thread_ts`, file and attachment metadata,
 and a payload hash; it never prompts. Add `--full` to the text view to avoid the
 120-character preview truncation. Use these whenever you need the complete
 message to write a source page. `messages` accepts the same two flags.
+In JSON, each file has `local_path` (relative to the archive directory, `null`
+when no local copy exists) and each message has `author_resolved`, which is
+`false` when the author is only a raw Slack ID.
 
 Without `--no-prompt` the helper waits for an interactive selection and will
 hang when run from an agent shell. The user's selection happens in

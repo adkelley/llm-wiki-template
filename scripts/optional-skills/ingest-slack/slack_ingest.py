@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import html
 import json
 import re
 import sqlite3
@@ -763,6 +764,26 @@ def format_message_preview(
     )
 
 
+def local_upload_path(
+    database_path: Path, file_id: str | None, name: str | None
+) -> str | None:
+    """Return the archive-relative path of a downloaded file, or None.
+
+    Slackdump stores uploads as __uploads/[FILE_ID]/[filename].
+    """
+    if not file_id:
+        return None
+    archive_root = database_path.parent
+    directory = archive_root / "__uploads" / file_id
+    if not directory.is_dir():
+        return None
+    candidates = sorted(p for p in directory.iterdir() if p.is_file())
+    if not candidates:
+        return None
+    chosen = next((p for p in candidates if name and p.name == name), candidates[0])
+    return chosen.relative_to(archive_root).as_posix()
+
+
 def message_to_json(
     message: SlackMessage,
     user_names: dict[str, str],
@@ -770,15 +791,21 @@ def message_to_json(
 ) -> dict:
     """Machine-readable message with the metadata source pages need."""
     data = message.data
-    files = [
-        {
+    files = []
+    for item in data.get("files") or []:
+        if not isinstance(item, dict):
+            continue
+        entry = {
             key: item.get(key)
             for key in ("id", "name", "title", "mimetype", "filetype", "mode", "size")
             if item.get(key) is not None
         }
-        for item in data.get("files") or []
-        if isinstance(item, dict)
-    ]
+        if isinstance(entry.get("title"), str):
+            entry["title"] = html.unescape(entry["title"])
+        entry["local_path"] = local_upload_path(
+            message.archive_path, item.get("id"), item.get("name")
+        )
+        files.append(entry)
     attachments = [
         {
             key: item.get(key)
@@ -800,6 +827,11 @@ def message_to_json(
         "thread_ts": message.thread_ts,
         "is_parent": message.is_parent,
         "author": message_author(user_names, message),
+        "author_resolved": bool(
+            data.get("user") in user_names
+            or (data.get("bot_profile") or {}).get("name")
+            or data.get("username")
+        ),
         "user_id": data.get("user"),
         "bot_id": data.get("bot_id"),
         "subtype": data.get("subtype"),

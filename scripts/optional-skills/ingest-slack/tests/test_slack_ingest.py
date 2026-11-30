@@ -1018,6 +1018,30 @@ class SlackIngestTests(unittest.TestCase):
         self.assertEqual(first["user_id"], "U1")
         self.assertEqual(first["text"], "parent")
 
+    def test_json_reports_local_upload_and_unescapes_title(self) -> None:
+        database_path = self.create_database()
+        upload = database_path.parent / "__uploads" / "F1"
+        upload.mkdir(parents=True)
+        (upload / "a.md").write_text("x")
+        message = slack_ingest.SlackMessage(
+            archive_path=database_path, chunk_id=1, session_id=1,
+            chunk_type_id=1, channel_id="C1", message_ts="100.001",
+            thread_ts=None, parent_id=None, is_parent=False, text="hi",
+            data={"user": "U9", "files": [
+                {"id": "F1", "name": "a.md", "title": "Ian &amp; George.md"},
+                {"id": "F2", "name": "b.md"},
+            ]},
+        )
+        result = slack_ingest.message_to_json(message, {"U1": "Ann"}, self.raw_dir)
+        self.assertFalse(result["author_resolved"])
+        self.assertEqual(result["files"][0]["title"], "Ian & George.md")
+        self.assertEqual(result["files"][0]["local_path"], "__uploads/F1/a.md")
+        self.assertIsNone(result["files"][1]["local_path"])
+        message = slack_ingest.SlackMessage(**{**message.__dict__, "data": {"user": "U1"}})
+        self.assertTrue(
+            slack_ingest.message_to_json(message, {"U1": "Ann"}, self.raw_dir)["author_resolved"]
+        )
+
     def test_threads_json_is_machine_readable_and_never_prompts(self) -> None:
         database_path = self.create_database()
         args = slack_ingest.build_parser().parse_args(
