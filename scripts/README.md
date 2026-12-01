@@ -6,7 +6,9 @@ This directory contains setup and integration guides for the supported LLM workf
 
 Codex and Claude setup offer `send-mail` immediately after `ingest-mail`.
 The sender prepares a private draft for one primary recipient with optional
-CCs and attachments, then submits the approved draft through Himalaya.
+CC and BCC recipients and attachments, then submits the approved draft through
+Himalaya. Use `--bcc` (repeatable) to blind-copy someone; the preview shows
+BCC recipients so you can confirm them before sending.
 See the [send-mail workflow](optional-skills/send-mail/SKILL.md).
 
 ## Slack ingestion

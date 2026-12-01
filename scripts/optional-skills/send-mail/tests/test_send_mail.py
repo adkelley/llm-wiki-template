@@ -86,6 +86,26 @@ class PrepareTests(unittest.TestCase):
             input="Café details".encode("utf-8"), capture_output=True, check=True,
         )
 
+    def test_bcc_is_passed_to_compose_and_previewed(self):
+        composed = EmailMessage()
+        composed["From"] = "sales@example.com"
+        composed["To"] = "buyer@example.com"
+        composed["Bcc"] = "hidden@example.com"
+        composed["Subject"] = "Details"
+        composed.set_content("Hello")
+        self.run_command.return_value.stdout = composed.as_bytes()
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(send_mail.main(self.args + ["--bcc", "hidden@example.com"]), 0)
+        self.assertIn("Bcc: hidden@example.com", output.getvalue().splitlines())
+        self.assertEqual(
+            self.run_command.call_args.args[0][-2:], ["--bcc", "hidden@example.com"]
+        )
+
+    def test_invalid_bcc_stops_before_compose(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            send_mail.main(self.args + ["--bcc", "a@example.com,b@example.com"])
+        self.run_command.assert_not_called()
+
     def test_failed_metadata_write_removes_only_incomplete_draft(self):
         previous = send_mail.save_draft(b"First draft", account="example", path=self.drafts)
         self.run_command.return_value.stdout = b"From: a@example.com\r\nTo: b@example.com\r\n\r\nSecond draft"

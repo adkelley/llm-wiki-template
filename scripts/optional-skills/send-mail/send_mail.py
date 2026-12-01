@@ -69,6 +69,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=email_address,
         help="Copy one recipient. Repeat for additional recipients.",
     )
+    optional.add_argument(
+        "--bcc",
+        action="append",
+        default=[],
+        metavar="ADDRESS",
+        type=email_address,
+        help="Blind copy one recipient. Repeat for additional recipients.",
+    )
     required.add_argument("--subject", required=True, help="Email subject line.")
     required.add_argument(
         "--body-file",
@@ -119,6 +127,7 @@ def compose_draft(
     to: str,
     subject: str,
     cc: list[str],
+    bcc: list[str],
     body: str,
     attachments: list[Path],
 ) -> bytes:
@@ -135,6 +144,8 @@ def compose_draft(
     ]
     for address in cc:
         command.extend(["--cc", address])
+    for address in bcc:
+        command.extend(["--bcc", address])
     for path in attachments:
         command.extend(["--attach", str(path)])
 
@@ -196,7 +207,7 @@ def drafts_root() -> Path:
 def draft_details(draft: bytes) -> dict:
     message = BytesParser(policy=policy.default).parsebytes(draft)
     body = message.get_body(preferencelist=("plain",))
-    if not message["From"] or not message["To"] or body is None or message["Bcc"]:
+    if not message["From"] or not message["To"] or body is None:
         raise SendMailError("Cannot preview the sender, recipients, and plain-text body.")
     attachments = []
     for part in message.iter_attachments():
@@ -214,7 +225,8 @@ def draft_details(draft: bytes) -> dict:
         raise SendMailError("Cannot decode the draft body for review.") from exc
     return {
         "from": str(message["From"]), "to": str(message["To"]),
-        "cc": str(message.get("Cc", "")), "subject": str(message.get("Subject", "")),
+        "cc": str(message.get("Cc", "")), "bcc": str(message.get("Bcc", "")),
+        "subject": str(message.get("Subject", "")),
         "body": text, "attachments": attachments,
     }
 
@@ -223,6 +235,8 @@ def preview_draft(details: dict) -> str:
     lines = [f"From: {details['from']}", f"To: {details['to']}"]
     if details["cc"]:
         lines.append(f"Cc: {details['cc']}")
+    if details["bcc"]:
+        lines.append(f"Bcc: {details['bcc']}")
     lines.append(f"Subject: {details['subject']}")
     if details["attachments"]:
         names = ", ".join(item["filename"] for item in details["attachments"])
@@ -326,7 +340,7 @@ def main(argv=None) -> int:
         check_attachments(args.attach)
         draft = compose_draft(
             account=args.account, to=args.to, subject=args.subject,
-            cc=args.cc, body=body, attachments=args.attach,
+            cc=args.cc, bcc=args.bcc, body=body, attachments=args.attach,
         )
         details = draft_details(draft)
         draft_id = save_draft(draft, account=args.account, path=drafts_root())
