@@ -50,12 +50,17 @@ def parse_state_record(data: object, line_number: int) -> StateRecord:
             f"state.jsonl line {line_number}: evaluated_at must be a string"
         )
 
+    moved_from = data.get("moved_from")
+    if moved_from is not None and not isinstance(moved_from, str):
+        raise StateError(f"state.jsonl line {line_number}: moved_from must be a string")
+
     return StateRecord(
         account=account,
         folder=folder,
         envelope_id=envelope_id,
         decision=decision,
         evaluated_at=evaluated_at,
+        moved_from=moved_from,
     )
 
 
@@ -132,7 +137,8 @@ def append_state_records(skill_dir: Path, records: list[StateRecord]) -> None:
     state_path = skill_dir / "state.jsonl"
     with state_path.open("a", encoding="utf-8") as f:
         for record in records:
-            f.write(json.dumps(asdict(record), sort_keys=True))
+            data = {k: v for k, v in asdict(record).items() if v is not None}
+            f.write(json.dumps(data, sort_keys=True))
             f.write("\n")
 
 

@@ -19,6 +19,8 @@ if str(SKILL_DIR) not in sys.path:
 import himalaya_client  # noqa: E402
 import models  # noqa: E402
 import parsers  # noqa: E402
+import state  # noqa: E402
+import mail_move  # noqa: E402
 import raw_export  # noqa: E402
 import thread_context  # noqa: E402
 
@@ -1361,6 +1363,106 @@ class ScanMailTests(unittest.TestCase):
             ),
             14,
         )
+
+
+class MoveApprovedTests(unittest.TestCase):
+    RAW = "Message-ID: <abc@x>\nSubject: Okta   decline\n\nBody"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.skill = Path(self.temp.name)
+        (self.skill / "config.toml").write_text(
+            "\n".join(
+                [
+                    "lookback_days = 14",
+                    'raw_output_dir = "raw/"',
+                    'accounts = ["personal"]',
+                    'folders = ["INBOX", "proj"]',
+                    "max_messages_per_folder = 5",
+                    "max_thread_context_messages = 3",
+                    'project_folder = "proj"',
+                ]
+            )
+        )
+        self.decisions = self.skill / "decisions.json"
+        self.decisions.write_text(
+            json.dumps(
+                [
+                    {"account": "personal", "folder": "INBOX", "envelope_id": "52614", "decision": "yes"},
+                    {"account": "personal", "folder": "INBOX", "envelope_id": "7", "decision": "no"},
+                    {"account": "personal", "folder": "proj", "envelope_id": "9", "decision": "yes"},
+                ]
+            )
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def envelope(self, eid, subject="Okta decline"):
+        return models.Envelope(
+            account="personal", folder="proj", id=eid, flags=[], subject=subject,
+            from_addr=None, to_addrs=[], date=None, has_attachment=False,
+        )
+
+    def patches(self, folders=("INBOX", "proj"), envelopes=()):
+        return (
+            mock.patch.object(mail_move, "himalaya_folder_list", return_value=list(folders)),
+            mock.patch.object(mail_move, "himalaya_message_move"),
+            mock.patch.object(
+                mail_move, "himalaya_message_read",
+                side_effect=lambda a, f, i: models.Message(a, f, i, self.RAW),
+            ),
+            mock.patch.object(mail_move, "himalaya_envelope_list", return_value=list(envelopes)),
+        )
+
+    def run_move(self, confirm, **kw):
+        folders, move, read, env = self.patches(**kw)
+        with folders, move as move_mock, read, env:
+            result = mail_move.move_approved(self.skill, self.decisions, None, confirm)
+        return result, move_mock
+
+    def test_dry_run_moves_nothing(self):
+        result, move = self.run_move(False)
+        move.assert_not_called()
+        self.assertTrue(result["dry_run"])
+        self.assertEqual([p["envelope_id"] for p in result["planned"]], ["52614"])
+        self.assertEqual(result["skipped"][0]["reason"], "already in destination folder")
+        self.assertFalse((self.skill / "state.jsonl").exists())
+
+    def test_confirmed_move_records_new_id_in_state(self):
+        result, move = self.run_move(True, envelopes=[self.envelope("32")])
+        move.assert_called_once_with("personal", "INBOX", "proj", "52614")
+        self.assertEqual(result["moved"][0]["new_envelope_id"], "32")
+        record = json.loads((self.skill / "state.jsonl").read_text().strip())
+        self.assertEqual(record["folder"], "proj")
+        self.assertEqual(record["envelope_id"], "32")
+        self.assertEqual(record["moved_from"], "INBOX:52614")
+
+    def test_missing_destination_folder_stops_before_moving(self):
+        folders, move, read, env = self.patches(folders=("INBOX",))
+        with folders, move as move_mock, read, env:
+            with self.assertRaisesRegex(scan_mail.ConfigError, "does not exist"):
+                mail_move.move_approved(self.skill, self.decisions, None, True)
+        move_mock.assert_not_called()
+
+    def test_unconfirmable_new_id_is_reported_not_guessed(self):
+        result, _ = self.run_move(True, envelopes=[self.envelope("1", "Other subject")])
+        self.assertIsNone(result["moved"][0]["new_envelope_id"])
+        self.assertFalse(result["moved"][0]["state_recorded"])
+        self.assertFalse((self.skill / "state.jsonl").exists())
+
+    def test_destination_required(self):
+        (self.skill / "config.toml").write_text(
+            (self.skill / "config.toml").read_text().replace('project_folder = "proj"', "")
+        )
+        with self.assertRaisesRegex(scan_mail.ConfigError, "No destination"):
+            mail_move.move_approved(self.skill, self.decisions, None, True)
+
+    def test_state_without_moved_from_stays_unchanged(self):
+        state.append_state_records(
+            self.skill, [models.StateRecord("a", "INBOX", "1", "no", "t")]
+        )
+        self.assertNotIn("moved_from", (self.skill / "state.jsonl").read_text())
 
 
 if __name__ == "__main__":

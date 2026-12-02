@@ -104,6 +104,27 @@ def himalaya_envelope_list(
     return parse_envelopes(output, account, folder)
 
 
+def himalaya_message_move(
+    account: str, from_folder: str, to_folder: str, message_id: str
+) -> None:
+    """Move one message within an account. Mailbox-mutating; callers must have
+    explicit user approval."""
+    run_command(
+        [
+            "himalaya",
+            "message",
+            "move",
+            "--account",
+            account,
+            "--from",
+            from_folder,
+            "--to",
+            to_folder,
+            message_id,
+        ]
+    )
+
+
 def himalaya_message_read(account: str, folder: str, message_id: str) -> Message:
     output = run_command(
         [

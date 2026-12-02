@@ -7,10 +7,29 @@ This optional skill scans a user-authorized mailbox with the
 messages for wiki relevance review, and records evaluated envelope IDs so the
 same messages are not reviewed repeatedly.
 
-The skill is read-only with respect to mail. It uses Himalaya commands for
-account listing, mailbox listing, envelope listing, and raw message reads. It
-must not send, delete, move, flag, mark read, or download
-attachments.
+The skill is read-only with respect to mail, with one opt-in exception. It uses
+Himalaya commands for account listing, mailbox listing, envelope listing, and
+raw message reads. After an ingest it can offer to move the ingested messages
+into a project folder (`move-approved`, below), and it moves only what you
+approve. It must not send, delete, flag, mark read, or download attachments.
+
+## Filing ingested messages
+
+Set an optional `project_folder` in `config.toml`, or pass `--to`:
+
+```bash
+# Preview: changes nothing
+python3 scan_mail.py move-approved --skill-dir . --decisions decisions.json
+# Move the `yes` rows after you approve
+python3 scan_mail.py move-approved --skill-dir . --decisions decisions.json --confirm
+```
+
+The destination must already exist (checked with `himalaya mailbox list`);
+otherwise nothing is moved. Moves stay within one account. Himalaya IDs are per
+mailbox, so a moved message gets a new ID. The helper finds it by `Message-ID`
+and appends a `state.jsonl` record with `moved_from`, so a destination that is
+also in `folders` does not resurface the message. If the new ID cannot be
+confirmed, the output shows `new_envelope_id: null` and nothing is recorded.
 
 ## Requirements
 

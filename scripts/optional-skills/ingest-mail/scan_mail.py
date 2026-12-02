@@ -15,6 +15,7 @@ from errors import (
     RawWriteError,
     StateError,
 )
+from mail_move import move_approved
 from himalaya_client import (
     himalaya_account_list,
     himalaya_envelope_list,
@@ -273,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
             "finalize",
             "export-approved",
             "decisions-template",
+            "move-approved",
         ],
     )
     parser.add_argument("--skill-dir", required=True)
@@ -281,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-messages", action="store_true")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--decisions")
+    parser.add_argument("--to")
+    parser.add_argument("--confirm", action="store_true")
     args = parser.parse_args(argv)
 
     skill_dir = Path(args.skill_dir)
@@ -480,6 +484,30 @@ def main(argv: list[str] | None = None) -> int:
                 "raw_files": [result.path for result in results],
             }
         )
+        return 0
+
+    if args.command == "move-approved":
+        if not args.decisions:
+            print("Error: --decisions is required", file=sys.stderr)
+            return 2
+        try:
+            result = move_approved(
+                skill_dir, Path(args.decisions), args.to, args.confirm
+            )
+        except ConfigError as exc:
+            print(f"Error loading config: {exc}", file=sys.stderr)
+            return 2
+        except CommandError as exc:
+            print(f"Himalaya error: {exc}", file=sys.stderr)
+            return 3
+        except ParseError as exc:
+            print(f"Himalaya parse error: {exc}", file=sys.stderr)
+            return 4
+        except StateError as exc:
+            print(f"State error: {exc}", file=sys.stderr)
+            return 5
+
+        print_json(result)
         return 0
 
     if args.command == "decisions-template":

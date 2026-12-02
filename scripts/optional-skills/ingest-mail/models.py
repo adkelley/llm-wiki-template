@@ -12,6 +12,7 @@ class MailConfig:
     max_messages_per_folder: int
     max_thread_context_messages: int
     wiki: str | None = None
+    project_folder: str | None = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class StateRecord:
     envelope_id: str
     decision: str
     evaluated_at: str
+    moved_from: str | None = None
 
 
 @dataclass(frozen=True)

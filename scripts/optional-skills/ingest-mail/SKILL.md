@@ -4,8 +4,9 @@ description: |
   Himalaya-backed mail ingest skill for LLM Wiki users. Trigger whenever the
   user types "/ingest-mail", says "ingest email", "scan mail", "review
   mailbox", "process my email", or asks to find mailbox messages that may be
-  relevant to the wiki. Uses the Himalaya CLI only. Does not use Apple Mail,
-  direct provider APIs, or mailbox mutation commands. Reads config and state
+  relevant to the wiki. Uses the Himalaya CLI only. Does not use Apple Mail or
+  direct provider APIs. Never changes the mailbox unless the user approves
+  filing an ingested message into the configured project folder. Reads config and state
   before scanning, evaluates new messages against the wiki topic, uses thread
   context for judgment, asks for approval, then saves approved messages into
   raw/ and runs the standard wiki ingest workflow.
@@ -19,9 +20,11 @@ Scan a user's previously authorized mailbox through the `himalaya` CLI, find
 messages that might belong in the current wiki, ask for approval, and preserve
 approved messages as immutable raw sources for the normal wiki ingest workflow.
 
-This skill is intentionally read-only with respect to mail. It may list
-accounts, list folders, list envelopes, and read messages. It must not mark
-messages read, move, delete, reply, flag, send, or download attachments.
+This skill is read-only with respect to mail, with one opt-in exception. It
+may list accounts, list folders, list envelopes, and read messages. After an
+ingest, it may offer to move an ingested message into the project folder, and
+it moves only what the user approves (see Step 10). It must not mark messages
+read, delete, reply, flag, send, or download attachments.
 
 Use Himalaya only. Do not use Apple Mail, `osascript`, Gmail APIs, Microsoft
 Graph, direct IMAP libraries, or provider-specific APIs in this skill.
@@ -50,7 +53,7 @@ Required helper files:
   raw message extraction, state filtering, approved raw-source
   export, and finalize.
 - Sibling Python modules such as `config.py`, `state.py`, `parsers.py`,
-  `himalaya_client.py`, `raw_export.py`, `thread_context.py`, `models.py`, and
+  `himalaya_client.py`, `raw_export.py`, `mail_move.py`, `thread_context.py`, `models.py`, and
   `errors.py` - support the scanner and must remain installed with
   `scan_mail.py`.
 
@@ -74,6 +77,7 @@ folders = ["INBOX"]
 max_messages_per_folder = 100
 max_thread_context_messages = 8
 wiki = "your-wiki-name"
+project_folder = "your-project-folder"  # optional; see Step 10
 ```
 
 Rules:
@@ -84,6 +88,9 @@ Rules:
 - `lookback_days` is the maximum scan window. The scanner combines it with
   `last_scan.txt` to compute `scan_window_days`.
 - `raw_output_dir` should normally be `raw/`.
+- `project_folder` is optional. It names the mailbox folder where ingested
+  messages for this wiki's project may be filed. It is never used unless the
+  user approves a move.
 
 If the user is unsure about account or folder names, prefer the helper script's
 read-only commands:
@@ -186,9 +193,10 @@ python3 {skill_dir}/scan_mail.py scan --skill-dir {skill_dir} --include-messages
 python3 {skill_dir}/scan_mail.py decisions-template --skill-dir {skill_dir} --limit 10
 python3 {skill_dir}/scan_mail.py export-approved --skill-dir {skill_dir} --decisions {path_to_decisions_json}
 python3 {skill_dir}/scan_mail.py finalize --skill-dir {skill_dir} --decisions {path_to_decisions_json}
+python3 {skill_dir}/scan_mail.py move-approved --skill-dir {skill_dir} --decisions {path_to_decisions_json}
 ```
 
-Only run `export-approved` after the user approves the relevant `yes` rows.
+`move-approved` is optional and covered in Step 10. Only run `export-approved` after the user approves the relevant `yes` rows.
 Only run `finalize` after approved raw files and wiki updates are complete.
 
 ## Step 4 - Scan Candidates
@@ -446,7 +454,51 @@ The helper uses these exit-code categories: `2` for config or CLI argument
 errors, `3` for Himalaya command failures, `4` for Himalaya JSON parse errors,
 `5` for state or decisions-file errors, and `6` for raw-file write errors.
 
-## Step 10 - Commit Wiki Changes
+## Step 10 - Offer to File Messages
+
+After `finalize` succeeds, if any message was ingested (`yes`) and a project
+folder is configured or the user named one, ask whether to move the ingested
+messages out of their current folder:
+
+```text
+Move the {N} ingested message(s) from {folder} to "{project_folder}"? [y/N]
+```
+
+Skip this step silently when no message was ingested, when no destination is
+known, or when every ingested message is already in the destination.
+
+Preview first. Without `--confirm`, `move-approved` changes nothing and prints
+what it would move:
+
+```bash
+python3 {skill_dir}/scan_mail.py move-approved --skill-dir {skill_dir} --decisions {path_to_decisions_json}
+```
+
+It uses `project_folder` from `config.toml`, or `--to {folder}` if the user names
+one. It checks that the folder exists for each account with
+`himalaya mailbox list` and stops without moving anything if it does not. Moves
+are within one account only, and only `yes` rows are considered.
+
+After the user approves, run the same command with `--confirm`:
+
+```bash
+python3 {skill_dir}/scan_mail.py move-approved --skill-dir {skill_dir} --decisions {path_to_decisions_json} --confirm
+```
+
+Himalaya message IDs are per mailbox, so a moved message gets a new ID. The
+helper reads the message's `Message-ID` header before the move, finds the new ID
+in the destination folder, and appends a `state.jsonl` record for the new
+folder and ID with `moved_from` set to the old `folder:id`. This keeps the moved
+copy from reappearing as a new candidate when the destination is also in
+`folders`. The raw file, its `Envelope ID:` header, the wiki source page, and
+the original state record keep the original ID as provenance; do not edit them.
+
+If the output shows `new_envelope_id: null` for a message, the helper could not
+confirm the new ID and recorded nothing. Tell the user, and do not guess an ID.
+Decline means no move: leave the message where it is and do not ask again for
+the same batch.
+
+## Step 11 - Commit Wiki Changes
 
 If raw or wiki files changed, follow the local repository's git procedure.
 Stage only allowed source/wiki files. Do not stage skill state, Himalaya config,
@@ -474,7 +526,10 @@ unless the user explicitly asks for that.
 ## Safety Rules
 
 - Never scan all accounts or folders by default.
-- Never mutate mailbox state.
+- Never mutate mailbox state, except moving an ingested `yes` message after the
+  user approves in Step 10, using `move-approved --confirm`.
+- Never move to a folder the user or `config.toml` did not name, or to a folder
+  that `himalaya mailbox list` does not show.
 - Never write raw files, update wiki pages, append `state.jsonl`, or update
   `last_scan.txt` before approval.
 - Never treat Himalaya or parser failure as an empty mailbox.

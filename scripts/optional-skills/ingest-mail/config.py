@@ -50,4 +50,7 @@ def load_config(skill_dir: Path) -> MailConfig:
         max_messages_per_folder=require_int(data, "max_messages_per_folder"),
         max_thread_context_messages=require_int(data, "max_thread_context_messages"),
         wiki=require_str(data, "wiki") if "wiki" in data else None,
+        project_folder=(
+            require_str(data, "project_folder") if "project_folder" in data else None
+        ),
     )
