@@ -162,6 +162,29 @@ For example, these are **different sources**, not renditions:
 
 Each requires its own source page.
 
+#### New versions of the same file
+
+A later save of a file that was already ingested (forecast v4 → v5, buyer list
+v0 → v10) is not automatically a rendition. Decide by whether the content
+changed:
+
+1. **Rendition** — same content in a different format, or a trivial change: a
+   PDF export, a re-save with no value differences, a moved or renamed copy.
+   Add it to `renditions` on the existing page.
+2. **New source page** — a version whose values changed. Create a separate
+   source page for it, link the prior version's page in `related`, and open the
+   body with a "Changes vs. previous version" table. Do not fold the new values
+   into the old page: that leaves `source_file` pointing at the old version and
+   mixes two versions' numbers in `key_claims` and the body.
+3. **Supersession note** — add a one-line pointer at the top of the older
+   page's body, for example `> Superseded by [[summary-forecast-v5]].`, so
+   "which is current" can be answered from the pages themselves.
+
+If you cannot tell whether values changed (for example, a re-save with an
+unknown edit), compare the contents before choosing, and ask the user if the
+comparison is inconclusive. A byte-hash mismatch alone does not mean the
+content changed.
+
 #### Source Types
 
 Choose the source type that best describes the intellectual work, not its file
