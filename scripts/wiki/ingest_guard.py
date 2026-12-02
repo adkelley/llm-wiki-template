@@ -146,6 +146,71 @@ def matches_ignore_patterns(rel_path: str, patterns: list[str]) -> str | None:
     return None
 
 
+VERSION_TOKENS = re.compile(
+    r"(?:[\s_.-]+(?:v|ver|version|rev)[\s_.-]*\d+(?:\.\d+)*"
+    r"|[\s_.-]+\d{4}-?\d{2}-?\d{2}"
+    r"|[\s_.-]+(?:final|draft|copy|new|old)"
+    r"|\s*\(\d+\))",
+    re.IGNORECASE,
+)
+
+
+def version_stem(path_text: str) -> tuple[str, str]:
+    """Return (suffix, stem) with version-like tokens removed from the name.
+
+    "AEYRiX Buyer List v10.xlsx" and "aeyrix-buyer-list_v0.xlsx" share a stem,
+    so a later save can be recognized as a probable new version. This is a
+    heuristic hint only; it never decides whether a file is a duplicate.
+    """
+
+    name = Path(path_text)
+    stem = name.stem
+    previous = None
+    while previous != stem:
+        previous = stem
+        stem = VERSION_TOKENS.sub("", stem)
+    return name.suffix.casefold(), re.sub(r"[^a-z0-9]+", "", stem.casefold())
+
+
+def add_version_hints(files: list[dict], records: list[dict]) -> None:
+    """Annotate `new` entries that look like versions of other files.
+
+    `possible_version_of` lists previously ingested sources with the same
+    version-stripped name and extension. `version_peers` lists other new files
+    in this scan that share it. Both are heuristics layered on the
+    deterministic hash check.
+    """
+
+    ingested: dict[tuple[str, str], list[str]] = {}
+    for record in records:
+        source_path = record.get("source_path")
+        if not source_path or record.get("decision", "ingest") == "skip":
+            continue
+        key = version_stem(source_path)
+        if key[1] and source_path not in ingested.setdefault(key, []):
+            ingested[key].append(source_path)
+
+    new_by_key: dict[tuple[str, str], list[str]] = {}
+    for entry in files:
+        if entry["status"] == "new":
+            new_by_key.setdefault(version_stem(entry["source_path"]), []).append(
+                entry["source_path"]
+            )
+
+    for entry in files:
+        if entry["status"] != "new":
+            continue
+        key = version_stem(entry["source_path"])
+        if not key[1]:
+            continue
+        earlier = ingested.get(key, [])
+        if earlier:
+            entry["possible_version_of"] = earlier
+        peers = [p for p in new_by_key.get(key, []) if p != entry["source_path"]]
+        if peers:
+            entry["version_peers"] = peers
+
+
 def audit_command(args: argparse.Namespace) -> int:
     records = read_jsonl(args.manifest)
     ignore_patterns = read_ignore_patterns(args.ignore_file)
@@ -203,6 +268,8 @@ def audit_command(args: argparse.Namespace) -> int:
 
         file_result["status"] = status
         files.append(file_result)
+
+    add_version_hints(files, records)
 
     print_json(
         {

@@ -80,6 +80,18 @@ of `known`, `new`, `skipped` (previously marked do-not-ingest), or
 `source_path` and, for hashed files, `size_bytes` and hash fields. `skipped`
 entries also carry `reason` and `skipped_at` when available.
 
+`new` entries may also carry version hints, computed from file names with
+version tokens (`v10`, `rev2`, dates, `final`, `copy`, `(2)`) removed and the
+extension required to match:
+
+- `possible_version_of`: previously ingested sources that look like earlier
+  saves of this file.
+- `version_peers`: other new files in this scan that look like versions of
+  the same file.
+
+These are heuristics, not duplicate detection. The byte and text hashes remain
+the only authority on whether a file is a duplicate.
+
 If the manifest file does not exist yet, treat that as "nothing has been
 recorded yet," not an error — every file in `raw/` will report as `new`. If
 this is the first run in a wiki that already has ingested history, tell the
@@ -141,14 +153,24 @@ raw-ignore.txt).
 
 ## Step 3 - Present the List
 
-Show the remaining candidates with enough context for the user to decide,
-grouped by rough type if it's obvious from the extension (markdown, PDF,
-image, etc.):
+Show the remaining candidates with enough context for the user to decide.
+Group them by likely lineage first, then by rough type (markdown, PDF, image,
+etc.) within a group when that is obvious from the extension:
+
+- **Probable new version of an ingested source**: the entry has
+  `possible_version_of`. Name the earlier source.
+- **Versions of each other, none ingested yet**: entries linked by
+  `version_peers`. List them together.
+- **No match, new source**: everything else.
 
 ```text
 Found {N} file(s) in raw/ that haven't been ingested yet:
 
-1. raw/2026-07-05-some-article.md (4.2 KB)
+Probable new versions of ingested sources:
+1. raw/Targets/Buyer List v10.xlsx (104 KB) - probable new version of
+   raw/Targets/Buyer List v0.xlsx
+
+New sources, no match:
 2. raw/quarterly-notes.pdf (118 KB)
 3. raw/2026-07-06-voice-memo.md (1.1 KB)
 
@@ -156,6 +178,11 @@ Import any of these into the wiki? Reply with numbers (e.g. "1,3"), "all",
 or "none". You can also say "never ask about #2" or "ignore the whole
 {folder}/ folder" to stop a file or folder from appearing in future scans.
 ```
+
+A version hint is only a name-based guess; say "probable", never "is". When a
+user approves a file with a hint, the ingest should decide between a
+rendition and a new source page using the "New versions of the same file" rule
+in the wiki's `AGENT.md` or `CLAUDE.md`, comparing contents if needed.
 
 Do not guess at relevance or summarize contents before the user decides —
 unlike the mail/notes ingest skills, this skill has no external source to
