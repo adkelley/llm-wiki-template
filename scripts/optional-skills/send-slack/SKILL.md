@@ -31,7 +31,9 @@ a Slackdump SQLite archive under
 `.llm-wiki/slack/send-slack.env`
 
 The file must be mode `600` and contain the one Slack channel assigned to this
-wiki and its incoming webhook:
+wiki and its incoming webhook. The channel is matched by `SLACK_CHANNEL_ID`
+only; `SLACK_CHANNEL_NAME` is an optional display label, so renaming the channel
+in Slack does not break sending:
 
 ```dotenv
 SLACK_CHANNEL_ID=C0123456789
@@ -58,8 +60,8 @@ Refresh logs and status are kept under
 new Slack data independently.
 
 Stop if configuration or the database is missing, the database contains an
-ambiguous set of channels, or its channel does not match the configured ID or
-name. Do not modify the SQLite database, WAL/SHM files, uploads, avatars, or
+ambiguous set of channels, or its channel ID does not match the configured
+`SLACK_CHANNEL_ID`. A differing channel name is not an error. Do not modify the SQLite database, WAL/SHM files, uploads, avatars, or
 any other Slackdump archive content.
 
 ### 2. Find unanswered requests

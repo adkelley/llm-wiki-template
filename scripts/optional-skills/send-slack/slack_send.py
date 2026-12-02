@@ -66,13 +66,12 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, str]:
 
     required = (
         "SLACK_CHANNEL_ID",
-        "SLACK_CHANNEL_NAME",
         "SLACK_BOT_NAME",
         "SLACK_WEBHOOK_URL",
     )
     if any(not values.get(key) for key in required):
         raise SendSlackError(
-            "Configuration must define channel ID, channel name, bot name, and webhook URL"
+            "Configuration must define channel ID, bot name, and webhook URL"
         )
     if not values["SLACK_WEBHOOK_URL"].startswith("https://hooks.slack.com/"):
         raise SendSlackError("SLACK_WEBHOOK_URL must be a Slack HTTPS webhook URL")
@@ -105,9 +104,12 @@ def validate_channel(ingest, database: Path, config: dict[str, str]):
             }
             for name in filter(None, names):
                 aliases.setdefault(name.casefold(), set()).add(row["ID"])
-    if channel.channel_id != config["SLACK_CHANNEL_ID"] or channel.name != config["SLACK_CHANNEL_NAME"]:
+    # Match on the immutable channel ID only. Slack channels can be renamed and
+    # the archive keeps old names, so SLACK_CHANNEL_NAME is just a display label.
+    if channel.channel_id != config["SLACK_CHANNEL_ID"]:
         raise SendSlackError(
-            f"Archive channel {channel.name} ({channel.channel_id}) does not match configured channel"
+            f"Archive channel {channel.name} ({channel.channel_id}) does not match "
+            f"configured channel ID {config['SLACK_CHANNEL_ID']}"
         )
     return channel, user_names, aliases
 

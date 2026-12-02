@@ -141,6 +141,29 @@ class WorkflowTests(unittest.TestCase):
         ):
             self.assertEqual(slack_send.main(["candidates"]), 0)
 
+    def _validate_with_channel(self, channel_id, name, config):
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+
+        ingest = SimpleNamespace(
+            open_database=lambda _p: nullcontext(SimpleNamespace(execute=lambda *_a: [])),
+            validate_slackdump_database=lambda _c: None,
+            validate_schema=lambda _c: None,
+            resolve_archive_channel=lambda _c: SimpleNamespace(channel_id=channel_id, name=name),
+            load_user_names=lambda _c: {},
+        )
+        return slack_send.validate_channel(ingest, Path("x.sqlite"), config)
+
+    def test_validate_channel_ignores_renamed_channel(self):
+        config = {"SLACK_CHANNEL_ID": "C1", "SLACK_CHANNEL_NAME": "old"}
+        channel, _, _ = self._validate_with_channel("C1", "new", config)
+        self.assertEqual(channel.channel_id, "C1")
+
+    def test_validate_channel_rejects_id_mismatch(self):
+        config = {"SLACK_CHANNEL_ID": "C1", "SLACK_CHANNEL_NAME": "alpha"}
+        with self.assertRaisesRegex(slack_send.SendSlackError, "does not match"):
+            self._validate_with_channel("C2", "alpha", config)
+
     def test_mentions_resolve_only_unambiguous_handles(self):
         aliases = {"example.m": {"U1"}, "sam": {"U2", "U3"}}
         self.assertEqual(
