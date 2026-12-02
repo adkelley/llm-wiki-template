@@ -1465,5 +1465,82 @@ class MoveApprovedTests(unittest.TestCase):
         self.assertNotIn("moved_from", (self.skill / "state.jsonl").read_text())
 
 
+class RawExportBodyTests(unittest.TestCase):
+    MULTIPART = (
+        "Received: from mx.example.com by host; spam-score=0\r\n"
+        "From: A <a@example.com>\r\n"
+        "Subject: FINAL letter\r\n"
+        "MIME-Version: 1.0\r\n"
+        'Content-Type: multipart/mixed; boundary="outer"\r\n'
+        "\r\n"
+        "--outer\r\n"
+        'Content-Type: multipart/alternative; boundary="inner"\r\n'
+        "\r\n"
+        "--inner\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
+        "\r\n"
+        "Please see the attached.\r\n"
+        "--inner\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n"
+        "\r\n"
+        "<html><body><p>HTML ONLY MARKER</p></body></html>\r\n"
+        "--inner--\r\n"
+        "--outer\r\n"
+        'Content-Type: application/pdf; name="FINAL.pdf"\r\n'
+        'Content-Disposition: attachment; filename="FINAL.pdf"\r\n'
+        "Content-Transfer-Encoding: base64\r\n"
+        "\r\n"
+        "QkFTRTY0REFUQQ==\r\n"
+        "--outer--\r\n"
+    )
+
+    def candidate(self, text: str) -> models.Candidate:
+        envelope = models.Envelope(
+            account="personal", folder="INBOX", id="1", flags=[],
+            subject="FINAL letter", from_addr=None, to_addrs=[],
+            date="2026-05-07T20:05:12Z", has_attachment=True,
+        )
+        return models.Candidate(
+            envelope=envelope,
+            message=models.Message("personal", "INBOX", "1", text),
+            message_error=None,
+            thread_context=[],
+        )
+
+    def test_multipart_keeps_only_plain_text_and_lists_attachments(self) -> None:
+        content = raw_export.raw_message_text(self.candidate(self.MULTIPART))
+
+        self.assertIn("Please see the attached.", content)
+        self.assertIn("Attachments not included: FINAL.pdf (", content)
+        self.assertNotIn("HTML ONLY MARKER", content)
+        self.assertNotIn("QkFTRTY0", content)
+        self.assertNotIn("spam-score", content)
+        self.assertNotIn("\r", content)
+
+    def test_message_without_plain_text_is_reported_not_html_fallback(self) -> None:
+        html_only = (
+            "From: A <a@example.com>\r\nMIME-Version: 1.0\r\n"
+            "Content-Type: text/html; charset=utf-8\r\n\r\n<p>HTML ONLY MARKER</p>\r\n"
+        )
+        content = raw_export.raw_message_text(self.candidate(html_only))
+
+        self.assertIn("no text/plain part", content)
+        self.assertNotIn("HTML ONLY MARKER", content)
+
+    def test_normalized_thread_subject_strips_gateway_tags(self) -> None:
+        self.assertEqual(
+            thread_context.normalized_thread_subject("Re: [EXT] FINAL Engagement Letter"),
+            thread_context.normalized_thread_subject("FINAL Engagement Letter"),
+        )
+        self.assertEqual(
+            thread_context.normalized_thread_subject("[EXT] Re: [SPAM] Hello"),
+            "hello",
+        )
+        self.assertEqual(
+            thread_context.normalized_thread_subject("Q3 [draft] plan"),
+            "q3 [draft] plan",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

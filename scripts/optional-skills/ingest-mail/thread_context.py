@@ -11,7 +11,9 @@ def normalized_thread_subject(subject: str | None) -> str:
 
     value = subject.strip().lower()
     while True:
-        updated = re.sub(r"^(re|fw|fwd):\s*", "", value).strip()
+        # Strip reply/forward prefixes and leading bracketed tags such as
+        # "[EXT]" that mail gateways add to some copies of a thread.
+        updated = re.sub(r"^((re|fw|fwd):|\[[^\]]*\])\s*", "", value).strip()
         if updated == value:
             return value
         value = updated

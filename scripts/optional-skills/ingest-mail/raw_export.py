@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+from email import message_from_string, policy
+from email.message import Message as EmailMessage
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -83,11 +85,63 @@ def raw_thread_context_text(envelopes: list[Envelope]) -> str:
     return "\n".join(lines)
 
 
+def part_text(part: EmailMessage) -> str:
+    try:
+        text = part.get_content()
+    except (LookupError, UnicodeDecodeError):
+        payload = part.get_payload(decode=True) or b""
+        text = payload.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def format_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.0f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def extract_plain_text(raw_source: str) -> tuple[str | None, list[str]]:
+    """Return (plain text body, attachment notes) from a raw RFC 5322 message.
+
+    Only text/plain parts are kept. HTML, base64 attachment data, and routing
+    headers are dropped; attachments are listed by filename and size.
+    """
+
+    message = message_from_string(raw_source, policy=policy.default)
+    plain: list[str] = []
+    attachments: list[str] = []
+
+    for part in message.walk():
+        if part.is_multipart():
+            continue
+        filename = part.get_filename()
+        if filename or part.get_content_disposition() == "attachment":
+            size = len(part.get_payload(decode=True) or b"")
+            label = filename or part.get_content_type()
+            attachments.append(f"{label} ({format_size(size)})")
+        elif part.get_content_type() == "text/plain":
+            plain.append(part_text(part))
+
+    if not plain:
+        return None, attachments
+    return "\n\n".join(piece.strip("\n") for piece in plain), attachments
+
+
 def raw_message_text(candidate: Candidate) -> str:
     if candidate.message is None:
         raise RawWriteError("Cannot write raw source without message text")
 
     envelope = candidate.envelope
+    body, attachments = extract_plain_text(candidate.message.text)
+    if body is None:
+        body = (
+            "[This message has no text/plain part. The HTML part was not "
+            "exported.]"
+        )
+    if attachments:
+        body += "\n\nAttachments not included: " + "; ".join(attachments)
     return "\n".join(
         [
             f"Subject: {envelope.subject or ''}",
@@ -100,7 +154,7 @@ def raw_message_text(candidate: Candidate) -> str:
             f"Date: {envelope.date or ''}",
             "Capture method: Himalaya CLI",
             "",
-            candidate.message.text,
+            body,
             "",
             "---",
             "",

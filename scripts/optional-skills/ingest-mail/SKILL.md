@@ -391,6 +391,12 @@ Thread context used for evaluation:
 {clearly labeled envelope metadata or "None captured"}
 ```
 
+The body is the decoded `text/plain` part of the message, not the full RFC
+5322 source. Routing headers, the HTML part, and base64 attachment data are
+dropped. Attachments are listed on one line as `Attachments not included:
+{filename} ({size})`. If a message has no `text/plain` part, the body says so
+instead of falling back to HTML.
+
 Do not paraphrase or clean the approved message body. Do not include
 attachments in v1. If the email is mostly attachment or image content, skip it
 unless the user explicitly asks for future attachment support.
