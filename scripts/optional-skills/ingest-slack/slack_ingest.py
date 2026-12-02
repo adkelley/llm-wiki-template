@@ -157,19 +157,63 @@ def load_manifest_records(path: Path) -> list[dict[str, str]]:
     return records
 
 
-def load_ingested_message_keys(path: Path) -> set[tuple[str, str, str]]:
-    keys = set()
+def normalize_archive_identity(value: str, raw_dir: Path) -> str:
+    """Map a recorded archive value onto the current archive_identity form.
 
-    for record in load_manifest_records(path):
-        keys.add(
-            (
-                record["archive_path"],
-                record["channel_id"],
-                record["message_ts"],
-            )
+    Legacy records used the key "archive" and named the archive directory
+    (for example "raw/Slack/slackdump_..."), relative to the repository root.
+    Current identities name the slackdump.sqlite file. Values that do not point
+    at anything on disk are returned unchanged.
+    """
+    path = Path(value)
+    candidates = [path] if path.is_absolute() else [raw_dir / path, Path.cwd() / path]
+    for candidate in candidates:
+        if candidate.exists():
+            if candidate.is_dir():
+                candidate = candidate / "slackdump.sqlite"
+            return archive_identity(candidate, raw_dir)
+    return value
+
+
+def manifest_message_key(
+    record: dict, path: Path, line_no: int, raw_dir: Path | None = None
+) -> tuple[str, str, str]:
+    archive = record.get("archive_path") or record.get("archive")
+    if not archive or not record.get("channel_id") or not record.get("message_ts"):
+        raise RuntimeError(
+            f"Manifest {path} line {line_no} needs archive_path (or legacy archive), "
+            "channel_id and message_ts"
         )
+    if raw_dir is not None:
+        archive = normalize_archive_identity(archive, raw_dir)
+    return (archive, record["channel_id"], record["message_ts"])
 
+
+def load_message_keys(
+    path: Path, raw_dir: Path | None = None, keep=lambda record: True
+) -> set[tuple[str, str, str]]:
+    if not path.exists():
+        return set()
+
+    keys = set()
+    for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(
+                f"Manifest {path} line {line_no} is not valid JSON: {error}"
+            ) from error
+        if keep(record):
+            keys.add(manifest_message_key(record, path, line_no, raw_dir))
     return keys
+
+
+def load_ingested_message_keys(
+    path: Path, raw_dir: Path | None = None
+) -> set[tuple[str, str, str]]:
+    return load_message_keys(path, raw_dir)
 
 
 def archive_state_dir(database_path: Path) -> Path:
@@ -188,16 +232,12 @@ def load_skipped_message_keys(
     database_path: Path,
     raw_dir: Path,
 ) -> set[tuple[str, str, str]]:
-    keys = set()
-    for record in load_manifest_records(decisions_path_from_database(database_path)):
-        if (
-            record.get("decision") == "skip"
-            and record.get("scope", "message") == "message"
-        ):
-            keys.add(
-                (record["archive_path"], record["channel_id"], record["message_ts"])
-            )
-    return keys
+    return load_message_keys(
+        decisions_path_from_database(database_path),
+        raw_dir,
+        keep=lambda record: record.get("decision") == "skip"
+        and record.get("scope", "message") == "message",
+    )
 
 
 def load_archive_ingestion_state(
@@ -205,7 +245,7 @@ def load_archive_ingestion_state(
 ) -> tuple[set[tuple[str, str, str]], set[tuple[str, str, str]], list[dict[str, str]]]:
     """Load all mutable discovery state for one archive in one place."""
     ingested = load_ingested_message_keys(
-        manifest_path_from_database(database_path, raw_dir)
+        manifest_path_from_database(database_path, raw_dir), raw_dir
     )
     skipped = load_skipped_message_keys(database_path, raw_dir)
     rules = load_manifest_records(rules_path_from_database(database_path))

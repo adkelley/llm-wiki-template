@@ -551,6 +551,34 @@ class SlackIngestTests(unittest.TestCase):
             {message.text for message in new_messages},
         )
 
+    def test_load_ingested_message_keys_accepts_legacy_archive_directory(self) -> None:
+        database_path = self.create_database()
+        message = slack_ingest.fetch_canonical_messages(database_path)[0]
+        archive_path, channel_id, message_ts = slack_ingest.message_key(
+            message, self.raw_dir
+        )
+        manifest_path = self.write_manifest(
+            [
+                {
+                    "archive": str(database_path.parent),
+                    "channel_id": channel_id,
+                    "message_ts": message_ts,
+                }
+            ]
+        )
+
+        keys = slack_ingest.load_ingested_message_keys(manifest_path, self.raw_dir)
+
+        self.assertEqual(keys, {(archive_path, channel_id, message_ts)})
+
+    def test_load_ingested_message_keys_names_line_for_incomplete_record(self) -> None:
+        manifest_path = self.write_manifest(
+            [{"archive_path": "a", "channel_id": "C1", "message_ts": "1.1"}, {"channel_id": "C1"}]
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "line 2"):
+            slack_ingest.load_ingested_message_keys(manifest_path)
+
     def test_load_ingested_message_keys_returns_empty_for_missing_manifest(
         self,
     ) -> None:
