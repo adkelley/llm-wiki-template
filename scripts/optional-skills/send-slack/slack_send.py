@@ -136,15 +136,22 @@ def resolve_archive(value: str | Path, raw_dir: Path) -> str:
     """Normalize an archive path to a resolved absolute POSIX path.
 
     Relative values may be relative to raw_dir (current identities) or to the
-    repository root (legacy records such as "raw/Slack/...").
+    repository root (legacy records such as "raw/Slack/..."). Legacy records
+    name the archive directory rather than the database, so a directory maps to
+    the slackdump.sqlite inside it, matching current identities.
     """
     path = Path(value)
     if path.is_absolute():
-        return path.resolve().as_posix()
-    for base in (raw_dir, ROOT):
-        if (base / path).exists():
-            return (base / path).resolve().as_posix()
-    return (raw_dir / path).resolve().as_posix()
+        resolved = path.resolve()
+    else:
+        resolved = (raw_dir / path).resolve()
+        for base in (raw_dir, ROOT):
+            if (base / path).exists():
+                resolved = (base / path).resolve()
+                break
+    if resolved.is_dir():
+        resolved = resolved / "slackdump.sqlite"
+    return resolved.as_posix()
 
 
 def handled_key(message, raw_dir: Path) -> tuple[str, str, str]:

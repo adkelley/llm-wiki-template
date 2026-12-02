@@ -107,6 +107,21 @@ class WorkflowTests(unittest.TestCase):
         resolved = db.resolve().as_posix()
         self.assertEqual(keys, {(resolved, "C1", "1.1"), (resolved, "C1", "2.2")})
 
+    def test_read_manifest_maps_legacy_archive_directory_to_database(self):
+        raw = Path(self.temp.name) / "raw"
+        db = raw / "Slack" / "a" / "slackdump.sqlite"
+        db.parent.mkdir(parents=True)
+        db.touch()
+        self.manifest.write_text(
+            json.dumps({"archive": str(db.parent), "channel_id": "C1", "message_ts": "1.1"})
+            + "\n"
+            + json.dumps({"archive_path": str(db), "channel_id": "C1", "message_ts": "2.2"})
+            + "\n"
+        )
+        keys = slack_send.read_manifest(self.manifest, raw)
+        resolved = db.resolve().as_posix()
+        self.assertEqual(keys, {(resolved, "C1", "1.1"), (resolved, "C1", "2.2")})
+
     def test_read_manifest_reports_line_number_for_missing_archive(self):
         self.manifest.write_text('{"channel_id": "C1", "message_ts": "1.1"}\n')
         with self.assertRaisesRegex(slack_send.SendSlackError, "line 1"):
