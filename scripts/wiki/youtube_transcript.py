@@ -110,9 +110,42 @@ def require_yt_dlp() -> str:
     return executable
 
 
+YT_DLP_HINT = (
+    "Hint: YouTube may require a JavaScript runtime and the yt-dlp EJS "
+    "challenge solver. Update yt-dlp, make sure `deno` is installed, and "
+    "install the solver (`pip install -U \"yt-dlp[default]\"`) or run yt-dlp "
+    "with `--remote-components ejs:github`. See "
+    "https://github.com/yt-dlp/yt-dlp/wiki/EJS. Also confirm the video plays "
+    "in a browser (it may be private or region-restricted)."
+)
+
+YT_DLP_HINT_MARKERS = (
+    "this video is not available",
+    "challenge solving failed",
+    "po token",
+    "requested format is not available",
+    "sign in to confirm",
+)
+
+
+def with_yt_dlp_hint(message: str) -> str:
+    """Append setup guidance when yt-dlp output matches a known YouTube failure."""
+    lowered = message.lower()
+    if any(marker in lowered for marker in YT_DLP_HINT_MARKERS):
+        return f"{message}\n\n{YT_DLP_HINT}"
+    return message
+
+
 def fetch_metadata(yt_dlp: str, url: str) -> dict[str, Any]:
     result = subprocess.run(
-        [yt_dlp, "--dump-single-json", "--skip-download", url],
+        [
+            yt_dlp,
+            "--dump-single-json",
+            "--skip-download",
+            "--no-playlist",
+            "--no-update",
+            url,
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -120,7 +153,9 @@ def fetch_metadata(yt_dlp: str, url: str) -> dict[str, Any]:
 
     if result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip()
-        raise TranscriptError(f"yt-dlp failed while reading metadata:\n{message}")
+        raise TranscriptError(
+            f"yt-dlp failed while reading metadata:\n{with_yt_dlp_hint(message)}"
+        )
 
     try:
         metadata = json.loads(result.stdout)
@@ -133,10 +168,15 @@ def fetch_metadata(yt_dlp: str, url: str) -> dict[str, Any]:
     return metadata
 
 
-def find_vtt_file(directory: Path) -> Path:
+def find_vtt_file(directory: Path, lang: str = "en") -> Path:
     candidates = sorted(directory.glob("*.vtt"))
     if not candidates:
         raise TranscriptError("yt-dlp did not produce a .vtt subtitle file.")
+
+    # Prefer the exact requested language over variants like en-US or en-orig.
+    for candidate in candidates:
+        if candidate.name.endswith(f".{lang}.vtt"):
+            return candidate
     return candidates[0]
 
 
@@ -152,9 +192,11 @@ def download_vtt(
         [
             yt_dlp,
             "--skip-download",
+            "--no-playlist",
+            "--no-update",
             "--write-auto-subs",
             "--sub-langs",
-            lang,
+            f"{lang}.*",
             "--sub-format",
             sub_format,
             "-o",
@@ -168,9 +210,12 @@ def download_vtt(
 
     if result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip()
-        raise TranscriptError(f"yt-dlp failed while downloading subtitles:\n{message}")
+        raise TranscriptError(
+            "yt-dlp failed while downloading subtitles:\n"
+            f"{with_yt_dlp_hint(message)}"
+        )
 
-    return find_vtt_file(temp_dir)
+    return find_vtt_file(temp_dir, lang)
 
 
 def raw_markdown(

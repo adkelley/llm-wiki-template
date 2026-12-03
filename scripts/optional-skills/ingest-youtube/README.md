@@ -15,6 +15,8 @@ The intended flow is:
 5. Stop before wiki synthesis.
 6. Run the normal ingest workflow later only if the user asks to ingest the
    created raw file.
+7. After a successful ingest, move the transcript into
+   `raw/YouTube Transcripts/`.
 
 ## Requirements
 
@@ -24,6 +26,10 @@ Before running this skill, the user needs:
 - `yt-dlp` installed and available on `PATH`
 - network access to YouTube
 - a video with captions or auto-generated captions in the selected language
+- a JavaScript runtime (`deno` recommended) and the yt-dlp EJS challenge
+  solver; for pip installs, `pip install -U "yt-dlp[default]"` covers the
+  solver. Without them, many videos fail with "This video is not available".
+  See <https://github.com/yt-dlp/yt-dlp/wiki/EJS>.
 
 Install `yt-dlp` using the official instructions for your operating system,
 then verify:
@@ -31,6 +37,21 @@ then verify:
 ```bash
 yt-dlp --version
 ```
+
+## Transcript Folder
+
+Create `raw/YouTube Transcripts/` before your first ingest. It can be a real
+folder or a symbolic link to a folder elsewhere:
+
+```bash
+mkdir -p "raw/YouTube Transcripts"
+# or
+ln -s "/path/to/YouTube Transcripts" "raw/YouTube Transcripts"
+```
+
+The skill will not create it for you. If it is missing, the skill asks you to
+create it before ingesting. Ingested transcripts are moved there, and the wiki
+source page's `source_file` is updated to the new path.
 
 ## Shared Utility
 
