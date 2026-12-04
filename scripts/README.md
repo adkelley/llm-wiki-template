@@ -50,6 +50,25 @@ scripts/wiki/link_raw_sources.sh
 
 `link_raw_sources.sh` creates relative symbolic links for every immediate
 folder alongside the wiki directory, excluding the wiki directory itself.
+
+A link checker finds source pages whose raw files have disappeared:
+
+```text
+scripts/wiki/check_source_links.py
+```
+
+Run it from the wiki root (the lint workflow does this for you):
+
+```bash
+python3 scripts/wiki/check_source_links.py
+```
+
+It reads the `source_file` and `renditions` frontmatter of every page under
+`wiki/sources/` and prints JSON listing each link that does not resolve,
+whether because the raw file was renamed, moved or replaced, the link is not a
+`[[raw/...]]` wikilink, or a symlinked folder is broken. It exits 1 when it
+finds any problem and 0 when every link resolves. It follows symlinks and does
+not change any file.
 This is useful when the wiki is stored inside a larger project folder and
 source material should remain in its original folders rather than being
 copied into `raw/`. Existing links are left unchanged when they point to the

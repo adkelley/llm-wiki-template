@@ -833,6 +833,10 @@ When I say “lint” or “health check”:
     - orphan pages (no inbound links)
     - duplicate or missing stable IDs
     - invalid or incomplete frontmatter
+    - dead `source_file` and `renditions` links into `raw/` — run
+      `python3 scripts/wiki/check_source_links.py` and report each page it
+      lists (the file was renamed, moved or replaced by a newer version). Fix
+      the link only when I confirm which file it should point to.
     - pages that violate the required schema
 2. Check the wiki for curation opportunities:
     - concepts or entities frequently mentioned but lacking canonical pages
