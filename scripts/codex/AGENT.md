@@ -757,6 +757,7 @@ When I say "ingest [filename]" or "ingest raw/[path]":
 
 1. Run the ingest guard before reading or summarizing the source:
    `python3 scripts/wiki/ingest_guard.py check raw/[path]`
+   Note `candidate.byte_sha256` from a `new` result; step 13 uses it.
 2. If the guard reports a duplicate, stop and report the matching manifest
    record instead of ingesting the file again.
 3. If the guard reports `status: "skip"`, this file was previously marked
@@ -775,7 +776,10 @@ When I say "ingest [filename]" or "ingest raw/[path]":
 12. Append a structured entry to wiki/log.md (see Log Format below).
 13. Record the successful ingest — this also overrides any prior skip
     decision for this file:
-    `python3 scripts/wiki/ingest_guard.py record raw/[path]`
+    `python3 scripts/wiki/ingest_guard.py record raw/[path] --expect-sha256 {byte_sha256}`
+    If it reports `changed_since_check`, the file was edited during the ingest
+    (common with files in synced folders). Nothing was recorded; tell me,
+    re-read the file, and re-run `check` before recording.
 14. A single ingest should touch 5–15 wiki pages.
 
 If instead I say a file or folder should never be ingested, record that

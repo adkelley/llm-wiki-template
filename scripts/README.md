@@ -184,6 +184,15 @@ file that was previously marked skip overrides that skip:
 python3 scripts/wiki/ingest_guard.py record raw/README.md
 ```
 
+Pass the `byte_sha256` that `check` reported to refuse the record if the file
+was edited between the check and the record (for example, a file open in an
+editor in a synced folder). It prints `changed_since_check` and records
+nothing:
+
+```bash
+python3 scripts/wiki/ingest_guard.py record raw/README.md --expect-sha256 {byte_sha256}
+```
+
 Mark one specific file as do-not-ingest, with an optional reason:
 
 ```bash

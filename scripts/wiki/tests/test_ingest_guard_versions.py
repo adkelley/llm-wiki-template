@@ -69,5 +69,64 @@ class VersionHintTests(unittest.TestCase):
         self.assertNotIn("possible_version_of", files["Forecast v4.xlsx"])
 
 
+class RecordExpectHashTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / "raw").mkdir()
+        (self.root / ".llm-wiki").mkdir()
+        self.file = self.root / "raw" / "Buyer List.txt"
+        self.file.write_text("first")
+
+    def guard(self, *args: str) -> tuple[int, dict]:
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), *args],
+            cwd=self.root, text=True, capture_output=True,
+        )
+        return result.returncode, json.loads(result.stdout)
+
+    def manifest_lines(self) -> list[str]:
+        path = self.root / ".llm-wiki" / "ingest-manifest.jsonl"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def checked_hash(self) -> str:
+        code, out = self.guard("check", "raw/Buyer List.txt")
+        self.assertEqual(code, 0)
+        return out["candidate"]["byte_sha256"]
+
+    def test_matching_hash_records(self):
+        code, out = self.guard(
+            "record", "raw/Buyer List.txt", "--expect-sha256", self.checked_hash()
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out["decision"], "ingest")
+        self.assertEqual(len(self.manifest_lines()), 1)
+
+    def test_changed_file_is_not_recorded(self):
+        expected = self.checked_hash()
+        self.file.write_text("edited after check")
+        code, out = self.guard(
+            "record", "raw/Buyer List.txt", "--expect-sha256", expected
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(out["status"], "changed_since_check")
+        self.assertEqual(out["expected_sha256"], expected)
+        self.assertNotEqual(out["actual_sha256"], expected)
+        self.assertEqual(self.manifest_lines(), [])
+
+    def test_uppercase_expected_hash_is_accepted(self):
+        code, _ = self.guard(
+            "record", "raw/Buyer List.txt", "--expect-sha256",
+            self.checked_hash().upper(),
+        )
+        self.assertEqual(code, 0)
+
+    def test_record_without_flag_still_works(self):
+        code, _ = self.guard("record", "raw/Buyer List.txt")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.manifest_lines()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

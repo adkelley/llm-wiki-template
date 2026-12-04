@@ -472,6 +472,26 @@ def record_command(args: argparse.Namespace) -> int:
     candidate = build_file_record(path)
     records = read_jsonl(args.manifest)
 
+    expected = args.expect_sha256
+    if expected is not None and candidate["byte_sha256"] != expected.strip().lower():
+        # The file changed after `check`, for example because it is open in an
+        # editor or a synced folder. Recording now would store a hash for
+        # content the wiki page was not built from.
+        print_json(
+            {
+                "status": "changed_since_check",
+                "source_path": candidate["source_path"],
+                "expected_sha256": expected.strip().lower(),
+                "actual_sha256": candidate["byte_sha256"],
+                "message": (
+                    "File changed since it was checked; nothing was recorded. "
+                    "Re-read the file, update the wiki page if needed, then "
+                    "run check again before recording."
+                ),
+            }
+        )
+        return 1
+
     duplicate = find_duplicate(records, candidate)
     if duplicate is not None:
         kind, match = duplicate
@@ -615,6 +635,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     record_parser.add_argument(
         "path", type=Path, help="file to record, such as raw/README.md"
+    )
+    record_parser.add_argument(
+        "--expect-sha256",
+        metavar="HASH",
+        help=(
+            "byte_sha256 reported by `check`; refuse to record if the file "
+            "no longer matches it"
+        ),
     )
     record_parser.set_defaults(func=record_command)
 
