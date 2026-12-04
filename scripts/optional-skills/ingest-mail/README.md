@@ -31,6 +31,11 @@ and appends a `state.jsonl` record with `moved_from`, so a destination that is
 also in `folders` does not resurface the message. If the new ID cannot be
 confirmed, the output shows `new_envelope_id: null` and nothing is recorded.
 
+`finalize` records each message's `Message-ID` header in `state.jsonl`, and `scan`
+excludes a candidate whose `Message-ID` matches an evaluated record, so a message
+moved by hand or by a mail rule is not ingested twice. Records written before this
+field existed cannot be matched.
+
 ## Requirements
 
 - Himalaya installed and available on `PATH`

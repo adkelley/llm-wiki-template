@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from email.parser import HeaderParser
 
 from errors import ParseError
+
 from models import Address, Envelope, Message
 
 
@@ -178,6 +180,14 @@ def parse_message(output: str, account: str, folder: str, message_id: str) -> Me
         id=message_id,
         text=output,
     )
+
+
+def parse_message_id(raw_text: str) -> str | None:
+    """Return the RFC 5322 Message-ID header of a raw message, or None."""
+
+    headers = HeaderParser().parsestr(raw_text, headersonly=True)
+    value = " ".join((headers.get("Message-ID") or "").split())
+    return value or None
 
 
 def parse_utc_timestamp(value: str) -> datetime:

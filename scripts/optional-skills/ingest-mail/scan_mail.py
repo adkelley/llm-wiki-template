@@ -30,11 +30,12 @@ from models import (
     Envelope,
     Exclusion,
     MailConfig,
+    Message,
     RawWriteResult,
     ScanResult,
     StateRecord,
 )
-from parsers import parse_utc_timestamp
+from parsers import parse_message_id, parse_utc_timestamp
 from raw_export import write_raw_candidate
 from state import (
     append_state_records,
@@ -45,6 +46,7 @@ from state import (
     load_decisions,
     load_last_scan,
     load_state,
+    message_id_index,
     write_last_scan,
 )
 from thread_context import thread_context_for_envelope
@@ -64,6 +66,7 @@ def scan_candidates(
     config = load_config(skill_dir)
     records = load_state(skill_dir)
     seen = evaluated_keys(records)
+    known_message_ids = message_id_index(records)
     last_scan = load_last_scan(skill_dir)
     window_days = scan_window_days(config.lookback_days, last_scan)
 
@@ -105,11 +108,33 @@ def scan_candidates(
 
                 message = None
                 message_error = None
-                if include_messages:
+                if include_messages or known_message_ids:
                     try:
                         message = himalaya_message_read(account, folder, envelope.id)
                     except CommandError as exc:
                         message_error = str(exc)
+
+                moved_from = moved_duplicate_of(message, known_message_ids)
+                if moved_from is not None:
+                    excluded.append(
+                        Exclusion(
+                            account=envelope.account,
+                            folder=envelope.folder,
+                            envelope_id=envelope.id,
+                            subject=envelope.subject,
+                            reason=(
+                                "already evaluated as "
+                                f"{moved_from.folder}:{moved_from.envelope_id} "
+                                "(same Message-ID; moved)"
+                            ),
+                        )
+                    )
+                    continue
+
+                if not include_messages:
+                    # Read only to compare Message-IDs; keep the output unchanged.
+                    message = None
+                    message_error = None
 
                 thread_context = thread_context_for_envelope(
                     envelope,
@@ -136,6 +161,47 @@ def scan_candidates(
         scan_window_days=window_days,
         last_scan=last_scan,
     )
+
+
+def moved_duplicate_of(
+    message: Message | None,
+    known_message_ids: dict[tuple[str, str], StateRecord],
+) -> StateRecord | None:
+    """Return the earlier record for a message already evaluated elsewhere.
+
+    A move changes the envelope ID but not the Message-ID header, so a match
+    means this envelope is a moved copy of an evaluated message.
+    """
+
+    if message is None or not known_message_ids:
+        return None
+    message_id = parse_message_id(message.text)
+    if message_id is None:
+        return None
+    return known_message_ids.get((message.account, message_id))
+
+
+def lookup_message_ids(
+    decisions: list[DecisionInput],
+) -> tuple[dict[tuple[str, str, str], str], list[DecisionInput]]:
+    """Read each decided message's Message-ID. Failures are reported, not fatal."""
+
+    found: dict[tuple[str, str, str], str] = {}
+    missing: list[DecisionInput] = []
+    for decision in decisions:
+        try:
+            message = himalaya_message_read(
+                decision.account, decision.folder, decision.envelope_id
+            )
+        except CommandError:
+            missing.append(decision)
+            continue
+        message_id = parse_message_id(message.text)
+        if message_id is None:
+            missing.append(decision)
+        else:
+            found[(decision.account, decision.folder, decision.envelope_id)] = message_id
+    return found, missing
 
 
 def scan_window_days(
@@ -426,6 +492,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             decisions = load_decisions(Path(args.decisions))
             evaluated_at = utc_now_iso()
+            message_ids, missing_message_ids = lookup_message_ids(decisions)
             records = [
                 StateRecord(
                     account=d.account,
@@ -433,6 +500,7 @@ def main(argv: list[str] | None = None) -> int:
                     envelope_id=d.envelope_id,
                     decision=d.decision,
                     evaluated_at=evaluated_at,
+                    message_id=message_ids.get((d.account, d.folder, d.envelope_id)),
                 )
                 for d in decisions
             ]
@@ -446,6 +514,10 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "ok": True,
                 "appended": len(records),
+                "message_id_missing": [
+                    f"{d.account}/{d.folder}:{d.envelope_id}"
+                    for d in missing_message_ids
+                ],
                 "evaluated_at": evaluated_at,
                 "state_path": str(skill_dir / "state.jsonl"),
                 "last_scan_path": str(last_scan_path(skill_dir)),

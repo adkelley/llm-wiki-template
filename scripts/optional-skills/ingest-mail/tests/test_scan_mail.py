@@ -1465,6 +1465,179 @@ class MoveApprovedTests(unittest.TestCase):
         self.assertNotIn("moved_from", (self.skill / "state.jsonl").read_text())
 
 
+class MessageIdDedupeTests(unittest.TestCase):
+    """A move changes the envelope ID but not the Message-ID header."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.skill = Path(self.temp.name)
+        (self.skill / "config.toml").write_text(
+            "\n".join(
+                [
+                    "lookback_days = 14",
+                    'raw_output_dir = "raw/"',
+                    'accounts = ["personal"]',
+                    'folders = ["INBOX", "proj"]',
+                    "max_messages_per_folder = 5",
+                    "max_thread_context_messages = 3",
+                ]
+            )
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def envelope(self, folder, eid, subject="Re: Opportunity"):
+        return models.Envelope(
+            account="personal", folder=folder, id=eid, flags=[], subject=subject,
+            from_addr=None, to_addrs=[], date=None, has_attachment=False,
+        )
+
+    def write_state(self, *records):
+        state.append_state_records(self.skill, list(records))
+
+    def scan(self, envelopes_by_folder, raw_by_key, include_messages=False):
+        def list_envelopes(config, account, folder, window_days=None, page_size=None):
+            return envelopes_by_folder.get(folder, [])
+
+        def read(account, folder, message_id):
+            return models.Message(account, folder, message_id, raw_by_key[(folder, message_id)])
+
+        with (
+            mock.patch.object(scan_mail, "himalaya_envelope_list", side_effect=list_envelopes),
+            mock.patch.object(scan_mail, "himalaya_message_read", side_effect=read) as read_mock,
+        ):
+            result = scan_mail.scan_candidates(self.skill, include_messages=include_messages)
+        return result, read_mock
+
+    def test_parse_message_id_normalizes_and_handles_absence(self):
+        self.assertEqual(parsers.parse_message_id("Message-ID: <a@x>\nSubject: s\n\nb"), "<a@x>")
+        self.assertEqual(
+            parsers.parse_message_id("Message-ID:\n <a@x>\nSubject: s\n\nb"), "<a@x>"
+        )
+        self.assertIsNone(parsers.parse_message_id("Subject: s\n\nb"))
+
+    def test_state_record_round_trips_message_id(self):
+        self.write_state(models.StateRecord("personal", "INBOX", "1", "yes", "t", message_id="<a@x>"))
+        self.write_state(models.StateRecord("personal", "INBOX", "2", "no", "t"))
+        loaded = state.load_state(self.skill)
+        self.assertEqual(loaded[0].message_id, "<a@x>")
+        self.assertIsNone(loaded[1].message_id)
+        self.assertNotIn("message_id", (self.skill / "state.jsonl").read_text().splitlines()[1])
+
+    def test_rejects_non_string_message_id(self):
+        (self.skill / "state.jsonl").write_text(
+            json.dumps({"account": "a", "folder": "f", "envelope_id": "1", "decision": "no",
+                        "evaluated_at": "t", "message_id": 5}) + "\n"
+        )
+        with self.assertRaisesRegex(scan_mail.StateError, "message_id"):
+            state.load_state(self.skill)
+
+    def test_moved_message_is_excluded_by_message_id(self):
+        self.write_state(models.StateRecord("personal", "INBOX", "52614", "yes", "t", message_id="<okta@x>"))
+        result, _ = self.scan(
+            {"proj": [self.envelope("proj", "32")]},
+            {("proj", "32"): "Message-ID: <okta@x>\nSubject: Re: Opportunity\n\nBody"},
+        )
+        self.assertEqual(result.candidate_count, 0)
+        self.assertEqual(result.excluded_count, 1)
+        self.assertEqual(result.excluded[0].envelope_id, "32")
+        self.assertIn("INBOX:52614", result.excluded[0].reason)
+        self.assertIn("moved", result.excluded[0].reason)
+
+    def test_different_message_id_stays_a_candidate(self):
+        self.write_state(models.StateRecord("personal", "INBOX", "1", "yes", "t", message_id="<okta@x>"))
+        result, _ = self.scan(
+            {"proj": [self.envelope("proj", "32")]},
+            {("proj", "32"): "Message-ID: <other@x>\nSubject: Re: Opportunity\n\nBody"},
+        )
+        self.assertEqual(result.candidate_count, 1)
+        self.assertIsNone(result.candidates[0].message)
+
+    def test_dedupe_read_is_not_attached_unless_messages_requested(self):
+        self.write_state(models.StateRecord("personal", "INBOX", "1", "yes", "t", message_id="<okta@x>"))
+        env = {"proj": [self.envelope("proj", "32")]}
+        raw = {("proj", "32"): "Message-ID: <other@x>\n\nBody"}
+        without, _ = self.scan(env, raw)
+        with_messages, _ = self.scan(env, raw, include_messages=True)
+        self.assertIsNone(without.candidates[0].message)
+        self.assertIsNotNone(with_messages.candidates[0].message)
+
+    def test_no_message_reads_when_state_has_no_message_ids(self):
+        self.write_state(models.StateRecord("personal", "INBOX", "1", "no", "t"))
+        result, read_mock = self.scan(
+            {"proj": [self.envelope("proj", "32")]}, {("proj", "32"): "Subject: s\n\nBody"}
+        )
+        read_mock.assert_not_called()
+        self.assertEqual(result.candidate_count, 1)
+
+    def test_unreadable_message_stays_a_candidate(self):
+        self.write_state(models.StateRecord("personal", "INBOX", "1", "yes", "t", message_id="<okta@x>"))
+        with (
+            mock.patch.object(scan_mail, "himalaya_envelope_list",
+                              side_effect=lambda *a, **k: [self.envelope("proj", "32")] if a[2] == "proj" else []),
+            mock.patch.object(scan_mail, "himalaya_message_read",
+                              side_effect=scan_mail.CommandError("boom")),
+        ):
+            result = scan_mail.scan_candidates(self.skill)
+        self.assertEqual(result.candidate_count, 1)
+
+    def test_same_message_id_in_another_account_is_not_a_duplicate(self):
+        self.write_state(models.StateRecord("other", "INBOX", "1", "yes", "t", message_id="<okta@x>"))
+        result, _ = self.scan(
+            {"proj": [self.envelope("proj", "32")]},
+            {("proj", "32"): "Message-ID: <okta@x>\n\nBody"},
+        )
+        self.assertEqual(result.candidate_count, 1)
+
+    def test_finalize_records_message_ids_and_reports_missing(self):
+        decisions = self.skill / "decisions.json"
+        decisions.write_text(json.dumps([
+            {"account": "personal", "folder": "INBOX", "envelope_id": "1", "decision": "yes"},
+            {"account": "personal", "folder": "INBOX", "envelope_id": "2", "decision": "no"},
+            {"account": "personal", "folder": "INBOX", "envelope_id": "3", "decision": "no"},
+        ]))
+
+        def read(account, folder, message_id):
+            if message_id == "3":
+                raise scan_mail.CommandError("gone")
+            text = "Message-ID: <m1@x>\n\nB" if message_id == "1" else "Subject: no id\n\nB"
+            return models.Message(account, folder, message_id, text)
+
+        out = io.StringIO()
+        with mock.patch.object(scan_mail, "himalaya_message_read", side_effect=read), redirect_stdout(out):
+            code = scan_mail.main(["finalize", "--skill-dir", str(self.skill), "--decisions", str(decisions)])
+        self.assertEqual(code, 0)
+        records = state.load_state(self.skill)
+        self.assertEqual([r.message_id for r in records], ["<m1@x>", None, None])
+        self.assertEqual(
+            json.loads(out.getvalue())["message_id_missing"],
+            ["personal/INBOX:2", "personal/INBOX:3"],
+        )
+
+    def test_skill_move_records_message_id(self):
+        (self.skill / "config.toml").write_text(
+            (self.skill / "config.toml").read_text() + '\nproject_folder = "proj"\n'
+        )
+        decisions = self.skill / "decisions.json"
+        decisions.write_text(json.dumps(
+            [{"account": "personal", "folder": "INBOX", "envelope_id": "52614", "decision": "yes"}]
+        ))
+        raw = "Message-ID: <okta@x>\nSubject: Okta decline\n\nBody"
+        with (
+            mock.patch.object(mail_move, "himalaya_folder_list", return_value=["INBOX", "proj"]),
+            mock.patch.object(mail_move, "himalaya_message_move"),
+            mock.patch.object(mail_move, "himalaya_message_read",
+                              side_effect=lambda a, f, i: models.Message(a, f, i, raw)),
+            mock.patch.object(mail_move, "himalaya_envelope_list",
+                              return_value=[self.envelope("proj", "32", "Okta decline")]),
+        ):
+            mail_move.move_approved(self.skill, decisions, None, True)
+        record = state.load_state(self.skill)[0]
+        self.assertEqual(record.message_id, "<okta@x>")
+        self.assertEqual(record.moved_from, "INBOX:52614")
+
+
 class RawExportBodyTests(unittest.TestCase):
     MULTIPART = (
         "Received: from mx.example.com by host; spam-score=0\r\n"

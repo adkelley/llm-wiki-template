@@ -159,6 +159,12 @@ Expected JSONL record shape:
 {"account":"personal","folder":"INBOX","envelope_id":"143950","decision":"no","evaluated_at":"2026-05-07T23:42:56Z"}
 ```
 
+`finalize` also records the message's RFC 5322 `Message-ID` header as
+`message_id` when it can be read. A move (by the skill, Outlook rules or another
+client) changes the envelope ID but not the `Message-ID`, so `scan` uses it to
+recognise a moved copy of an already evaluated message. Records written before
+this field existed have no `message_id` and cannot be matched this way.
+
 The Python helper is responsible for parsing this file and deciding which
 envelope IDs are new for each account and folder. If `state.jsonl` is
 malformed, stop and report the problem rather than skipping state.
@@ -218,7 +224,12 @@ The scanner should return structured JSON containing:
   `thread_context`
 - `excluded_count`
 - `excluded`, each containing a deterministic skip reason such as
-  `already evaluated in state.jsonl`
+  `already evaluated in state.jsonl`, or
+  `already evaluated as {folder}:{id} (same Message-ID; moved)` for a message
+  moved after it was evaluated. When any state record has a `message_id`, `scan`
+  reads each new candidate to compare Message-IDs (one extra Himalaya read per
+  candidate); the message body is attached to output only with
+  `--include-messages`.
 
 Use the lightweight scan by default:
 
@@ -449,6 +460,9 @@ The finalize step should:
 
 - append `yes`, `no`, `ambiguous`, and `context_only` decisions supplied in the
   decisions JSON file
+- read each decided message's `Message-ID` header and store it as `message_id`
+  in the record; a message that cannot be read is still recorded, and is listed
+  under `message_id_missing` in the command's JSON output
 - write the current UTC timestamp to `last_scan.txt` after the scan and state
   update succeed
 - fail closed if state cannot be appended

@@ -54,6 +54,10 @@ def parse_state_record(data: object, line_number: int) -> StateRecord:
     if moved_from is not None and not isinstance(moved_from, str):
         raise StateError(f"state.jsonl line {line_number}: moved_from must be a string")
 
+    message_id = data.get("message_id")
+    if message_id is not None and not isinstance(message_id, str):
+        raise StateError(f"state.jsonl line {line_number}: message_id must be a string")
+
     return StateRecord(
         account=account,
         folder=folder,
@@ -61,6 +65,7 @@ def parse_state_record(data: object, line_number: int) -> StateRecord:
         decision=decision,
         evaluated_at=evaluated_at,
         moved_from=moved_from,
+        message_id=message_id or None,
     )
 
 
@@ -155,6 +160,20 @@ def envelope_key(envelope: Envelope) -> MessageKey:
 
 def evaluated_keys(records: list[StateRecord]) -> set[MessageKey]:
     return {state_key(record) for record in records}
+
+
+def message_id_index(records: list[StateRecord]) -> dict[tuple[str, str], StateRecord]:
+    """Map (account, Message-ID) to the earliest record that carries it.
+
+    Message-ID is the same before and after a move; envelope IDs are not.
+    Records written before Message-ID was recorded are not in the index.
+    """
+
+    index: dict[tuple[str, str], StateRecord] = {}
+    for record in records:
+        if record.message_id:
+            index.setdefault((record.account, record.message_id), record)
+    return index
 
 
 def filter_new_envelopes(

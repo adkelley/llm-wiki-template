@@ -26,7 +26,7 @@ from state import append_state_records, load_decisions
 
 def parse_headers(raw_text: str) -> tuple[str | None, str | None]:
     headers = HeaderParser().parsestr(raw_text, headersonly=True)
-    message_id = (headers.get("Message-ID") or "").strip() or None
+    message_id = " ".join((headers.get("Message-ID") or "").split()) or None
     subject = " ".join((headers.get("Subject") or "").split()) or None
     return message_id, subject
 
@@ -134,6 +134,7 @@ def move_approved(
                         .isoformat()
                         .replace("+00:00", "Z"),
                         moved_from=f"{row.folder}:{row.envelope_id}",
+                        message_id=message_id,
                     )
                 ],
             )
