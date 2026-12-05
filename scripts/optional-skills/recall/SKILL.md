@@ -49,9 +49,34 @@ Always pass `--collection "$qmd_collection"`. Never issue a query, search, or ve
 
 If qmd is missing or any retrieval command fails, report the failure and stop. Tell the user to verify `qmd --version`, inspect `qmd collection list`, and rerun setup if the configured collection is unavailable.
 
+## Honour superseded sources
+
+qmd cannot filter by frontmatter, so apply this rule yourself after retrieval.
+Do not rely on the search snippet to show `status` or `superseded_by`; read each
+hit page's frontmatter.
+
+1. For each hit page, read its frontmatter.
+2. If it has `status: superseded`, follow `superseded_by` (at most 5 hops) and
+   answer from the final page in the chain. Say which page you substituted, for
+   example "summary-forecast-v4 is superseded; answering from
+   summary-forecast-v5."
+3. If the user asked about history, an earlier version, or a specific version,
+   keep the superseded page and say that it is superseded and by which page.
+4. Never drop a superseded page silently. If a link does not resolve or the chain
+   exceeds 5 hops, use the page you have, say it is marked superseded, and
+   suggest running lint.
+
+Pages without `status` are active.
+
+A page with `status: deprecated` is retired and has no `superseded_by`. Say it is
+deprecated when you cite it, and never present its claims as current. If its
+opening note names the page that now holds the content (for example, a duplicate
+or a rendition of another source), you may read that page as well. Say that you
+did, and answer the user's actual question using both.
+
 ## Answer from retrieved pages
 
-Parse the JSON results and load the five most relevant wiki pages into context. Answer from that wiki knowledge, distinguish retrieved facts from inference, and say when the wiki does not contain enough information.
+Parse the JSON results and load the five most relevant wiki pages into context, after applying the superseded-sources rule above. Answer from that wiki knowledge, distinguish retrieved facts from inference, and say when the wiki does not contain enough information.
 
 ## Maintain the index
 

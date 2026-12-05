@@ -102,10 +102,39 @@ related:
   - "[[concept1]]"
   - "[[source1]]"
 confidence: high # low | medium | high
+status: active # optional: active | superseded | deprecated; absent means active
+superseded_by: # only on a superseded page; omit otherwise
+  - "[[summary-{newer-slug}]]"
 ---
 ```
 
 The `confidence` value MUST be one of `high`, `medium`, or `low`.
+
+#### `status` and `superseded_by`
+
+`status` and `superseded_by` record which version of a source is current. Both
+are optional. A page without `status` is `active`, so existing source pages
+need no change.
+
+- `status` MUST be `active`, `superseded`, or `deprecated`. Use `superseded`
+  when a newer page replaces this one. Use `deprecated` when the source is
+  retired with no replacement (withdrawn, wrong, or no longer relied on); a
+  deprecated page never has `superseded_by`.
+- A deprecated page MUST open its body with a one-line blockquote giving the
+  date and reason, for example
+  `> **Deprecated 2026-10-21.** Created in error; the PDF is a rendition of [[summary-x-executed]].`
+  A link is optional. If the page is a duplicate or rendition of another
+  source, add the file to that source's `renditions` instead of keeping a
+  separate page where you can.
+- `superseded_by` is a flat list of quoted wikilinks to the newer source
+  page(s), normally exactly one.
+- `superseded_by` is REQUIRED when `status: superseded` and MUST NOT appear
+  otherwise.
+- Only the older page stores the link. Do not write a `supersedes` field on
+  the newer page; find predecessors from backlinks.
+- Targets MUST be source pages under `wiki/sources/`, and following the chain
+  MUST end at an `active` page, not a `deprecated` or unfinished one.
+- Keep dates and reasons in the page body, not in these fields.
 
 #### Source identity
 
@@ -176,9 +205,11 @@ changed:
    body with a "Changes vs. previous version" table. Do not fold the new values
    into the old page: that leaves `source_file` pointing at the old version and
    mixes two versions' numbers in `key_claims` and the body.
-3. **Supersession note** — add a one-line pointer at the top of the older
-   page's body, for example `> Superseded by [[summary-forecast-v5]].`, so
-   "which is current" can be answered from the pages themselves.
+3. **Supersession** — on the older page, set `status: superseded` and
+   `superseded_by: ["[[summary-forecast-v5]]"]`, and keep a one-line pointer at
+   the top of its body, for example `> Superseded by [[summary-forecast-v5]].`.
+   The field is authoritative; the blockquote is the human-readable copy and
+   must name the same page. Do not edit anything under `raw/`.
 
 If you cannot tell whether values changed (for example, a re-save with an
 unknown edit), compare the contents before choosing, and ask the user if the
@@ -766,7 +797,10 @@ When I say “ingest [filename]” or “ingest raw/[path]”:
    tell me the matched pattern; only continue if I explicitly confirm.
 5. Read the source file from raw/.
 6. Discuss key takeaways with me (3–5 bullet points).
-7. Create wiki/sources/summary-{slug}.md with full summary.
+7. Create wiki/sources/summary-{slug}.md with full summary. If the file is a
+   new version of an earlier source (the guard may report `possible_version_of`
+   or `version_peers`), follow "New versions of the same file", including
+   marking the older page `status: superseded` with `superseded_by`.
 8. Update wiki/index.md — add new page with one-line summary.
 9. Update ALL relevant concept and entity pages with new info.
 10. If new info contradicts an existing page, flag it explicitly.
@@ -835,6 +869,12 @@ When I say “lint” or “health check”:
       `python3 scripts/wiki/check_source_links.py` and report each page it
       lists (the file was renamed, moved or replaced by a newer version). Fix
       the link only when I confirm which file it should point to.
+    - source supersession — run `python3 scripts/wiki/check_supersession.py`
+      and report each error (missing or non-source targets, cycles, a
+      `status: superseded` page without `superseded_by` or the reverse) and
+      each warning (blockquote missing or naming a different page, or a
+      deprecated page with no `> Deprecated ...` note). Fix a page
+      only when the intended successor is unambiguous; otherwise ask me.
     - pages that violate the required schema
 2. Check the wiki for curation opportunities:
     - concepts or entities frequently mentioned but lacking canonical pages

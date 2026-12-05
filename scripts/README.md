@@ -69,6 +69,7 @@ whether because the raw file was renamed, moved or replaced, the link is not a
 `[[raw/...]]` wikilink, or a symlinked folder is broken. It exits 1 when it
 finds any problem and 0 when every link resolves. It follows symlinks and does
 not change any file.
+
 This is useful when the wiki is stored inside a larger project folder and
 source material should remain in its original folders rather than being
 copied into `raw/`. Existing links are left unchanged when they point to the
@@ -98,6 +99,24 @@ bash scripts/wiki/link_raw_sources.sh "/path/to/LLM Wiki"
 
 For example, if the wiki is at `Acme/LLM Wiki`, the script links sibling
 folders such as `Acme/Research` into `Acme/LLM Wiki/raw/Research`.
+
+A supersession checker validates the `status` and `superseded_by` fields that
+mark a source page as replaced by a newer version:
+
+```text
+scripts/wiki/check_supersession.py
+```
+
+```bash
+python3 scripts/wiki/check_supersession.py
+```
+
+It reports errors (a superseded page without `superseded_by` or the reverse, a
+target that is missing or not a source page, self references, cycles, and chains
+that end at a deprecated or another superseded page) and warnings (the `> Superseded by [[...]]`
+body note is missing or names a different page, the successor was ingested
+earlier, `superseded_by` is a bare string instead of a list, or a deprecated page has no
+`> Deprecated ...` note). It exits 1 on errors, 0 otherwise, and does not change any file.
 
 The ingest guard helps prevent users from accidentally ingesting duplicate
 material, and lets them mark specific files or whole folders as
