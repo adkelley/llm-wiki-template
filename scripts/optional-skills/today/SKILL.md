@@ -29,8 +29,9 @@ where attention is needed.
 
 ### Step 0 — Run any pre-briefing step the wiki defines
 
-If the wiki's agent instructions (`CLAUDE.md` or `AGENT.md`) name a step to run
-before a briefing, such as a scheduled ingest sweep, run it once first. If it
+If the wiki's agent instructions (`CLAUDE.md` or `AGENT.md`, usually their
+`Briefings` section) name a step to run before a briefing, such as an ingest
+sweep, run it once first. If it
 ran within the last few minutes, skip it and say when it ran (for example
 "swept at 07:52"). If the instructions name no such step, go straight to Step 1.
 `/today` itself never ingests.
@@ -154,13 +155,19 @@ written in Slack mrkdwn:
   `<@USERID>`.
 - Leave out `:mag: Wiki health` by default, because lint details are
   wiki-internal. Include it only when the user asks.
-- `Ingested since last briefing` lists log.md ingest entries since the
-  previous briefing (or since the previous workday, if that is unknown) that
-  pass the audience cut below. When `.llm-wiki/ingest-sweep/ledger.jsonl`
-  exists, build it from the ledger's `ingested` entries and their `about`
-  lines instead. Omit the whole block when nothing qualifies.
-- End with the sign-off the wiki's instructions define (for example the bot's
-  name). If they define none, add no sign-off.
+- `Ingested since last briefing` lists what was ingested since the previous
+  briefing (or since the previous workday, if that is unknown) that passes the
+  audience cut below. Build it from both sources, because not every ingest
+  goes through a sweep:
+  - `wiki/log.md` ingest entries, which every ingest writes; and
+  - `.llm-wiki/ingest-sweep/ledger.jsonl` `ingested` entries, if the file
+    exists, for their one-line `about` text.
+
+  List each source page once. Where both describe it, use the ledger's
+  `about` line. Omit the whole block when nothing qualifies.
+- End with the sign-off set in the wiki's instructions (the `Briefings`
+  section of `CLAUDE.md` or `AGENT.md`, for example the bot's name). If none
+  is set, add no sign-off, and say in the preview that the post is unsigned.
 
 #### Content changes, format does not
 

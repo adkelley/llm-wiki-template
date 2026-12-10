@@ -1002,6 +1002,14 @@ After EVERY session (or when the user says `/close`), update `wiki/hot.md`:
 ### Active Pages
 [List of wiki pages currently being developed or recently updated]
 
+## Briefings
+
+Settings for `/today` and other briefings, if that skill is installed. Leave a
+line as `none` to turn it off.
+
+- Before a briefing, run: none <!-- for example: /ingest-sweep -->
+- Slack sign-off: none <!-- for example: — wiki-bot -->
+
 ## Git Procedure
 After every ingest, lint, or wiki update operation, commit the changes
 as a normal part of the workflow. Do not wait for the user to ask.
