@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -105,6 +106,54 @@ class RefreshSlackTests(unittest.TestCase):
         self.run_refresh(archive, SEND_SLACK_HELPER=str(helper), FAIL_RESUME="1")
 
         self.assertNotIn("helper", self.calls.read_text(encoding="utf-8"))
+
+    def test_finds_send_slack_installed_beside_refresh_slack(self) -> None:
+        archive = self.make_archive("slackdump_20260920_101010")
+        state = self.root / ".llm-wiki" / "slack"
+        state.mkdir(parents=True)
+        (state / "send-slack-manifest.jsonl").write_text("{}\n", encoding="utf-8")
+        skills = self.root / ".claude" / "skills"
+        (skills / "refresh-slack").mkdir(parents=True)
+        installed = skills / "refresh-slack" / "refresh_slack.sh"
+        shutil.copy2(SCRIPT, installed)
+        (skills / "send-slack").mkdir()
+        helper = self.write_fake_helper()
+        shutil.copy2(helper, skills / "send-slack" / "slack_send.py")
+
+        env = os.environ.copy()
+        env.pop("SEND_SLACK_HELPER", None)
+        env.update({"SLACKDUMP_BIN": str(self.fake_slackdump), "CALLS_FILE": str(self.calls)})
+        result = subprocess.run(
+            [str(installed), str(archive)], cwd=self.root, env=env,
+            text=True, capture_output=True,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Reconciling send-slack manifest", result.stdout)
+        self.assertNotIn("helper is missing", result.stderr)
+        self.assertIn("helper reconcile", self.calls.read_text(encoding="utf-8"))
+
+    def test_reports_missing_helper_with_paths_checked(self) -> None:
+        archive = self.make_archive("slackdump_20260920_101010")
+        state = self.root / ".llm-wiki" / "slack"
+        state.mkdir(parents=True)
+        (state / "send-slack-manifest.jsonl").write_text("{}\n", encoding="utf-8")
+        skills = self.root / ".claude" / "skills" / "refresh-slack"
+        skills.mkdir(parents=True)
+        installed = skills / "refresh_slack.sh"
+        shutil.copy2(SCRIPT, installed)
+
+        env = os.environ.copy()
+        env.pop("SEND_SLACK_HELPER", None)
+        env.update({"SLACKDUMP_BIN": str(self.fake_slackdump), "CALLS_FILE": str(self.calls)})
+        result = subprocess.run(
+            [str(installed), str(archive)], cwd=self.root, env=env,
+            text=True, capture_output=True,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("helper is missing", result.stderr)
+        self.assertIn("send-slack/slack_send.py", result.stderr)
 
     def refresh_dir(self, archive: Path) -> Path:
         return self.root / ".llm-wiki" / "slack" / archive.name / "refresh"

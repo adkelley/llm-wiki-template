@@ -10,7 +10,18 @@ repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 state_root="$repo_root/.llm-wiki/slack"
 slackdump="${SLACKDUMP_BIN:-slackdump}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-send_slack_helper="${SEND_SLACK_HELPER:-$script_dir/../../send-slack/slack_send.py}"
+# send-slack sits beside refresh-slack once installed (skills/refresh-slack and
+# skills/send-slack), and two levels up in the template (ingest-slack/refresh-slack).
+send_slack_candidates=("$script_dir/../send-slack/slack_send.py" "$script_dir/../../send-slack/slack_send.py")
+send_slack_helper="${SEND_SLACK_HELPER:-}"
+if [[ -z "$send_slack_helper" ]]; then
+    for candidate in "${send_slack_candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            send_slack_helper="$candidate"
+            break
+        fi
+    done
+fi
 log_retention_days="${REFRESH_LOG_RETENTION_DAYS:-7}"
 failed_log_retention_days="${REFRESH_FAILED_LOG_RETENTION_DAYS:-30}"
 lock_stale_minutes="${REFRESH_LOCK_STALE_MINUTES:-15}"
@@ -34,7 +45,8 @@ REFRESH_FAILED_LOG_RETENTION_DAYS, judged by the date in the file name.
 Environment:
   SLACKDUMP_BIN                      Slackdump executable (default: slackdump)
   SEND_SLACK_HELPER                  send-slack helper to reconcile with
-                                     (default: ../../send-slack/slack_send.py)
+                                     (default: ../send-slack/slack_send.py when
+                                     installed, else ../../send-slack/slack_send.py)
   REFRESH_LOG_RETENTION_DAYS         successful-run logs (default: 7)
   REFRESH_FAILED_LOG_RETENTION_DAYS  failed-run logs (default: 30)
   REFRESH_LOCK_STALE_MINUTES         age after which a lock with no owner
@@ -284,8 +296,9 @@ report_orphaned_refresh_state() {
 # work can cite them or reply in their threads. Never fails the refresh.
 reconcile_send_manifest() {
     [[ -f "$state_root/send-slack-manifest.jsonl" ]] || return 0
-    if [[ ! -f "$send_slack_helper" ]]; then
-        printf 'Note: send-slack manifest found but helper is missing: %s\n' "$send_slack_helper" >&2
+    if [[ -z "$send_slack_helper" || ! -f "$send_slack_helper" ]]; then
+        printf 'Note: send-slack manifest found but helper is missing: %s\n' \
+            "${send_slack_helper:-${send_slack_candidates[*]}}" >&2
         return 0
     fi
     printf 'Reconciling send-slack manifest with the refreshed archive\n'
