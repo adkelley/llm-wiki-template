@@ -43,6 +43,12 @@ become pending questions:
 - posting replies to questions addressed to the bot in Slack
   (`[slack] auto_reply`).
 
+Both are off by default. Permission given in a conversation covers only
+sweeps started from that conversation, including a recurring loop running in
+it. A scheduled sweep that starts a new session does not see it, so for
+unattended sweeps that should move mail or post replies, set the option in
+`config.toml`.
+
 A sweep never deletes, flags or changes the read state of mail, never
 modifies `raw/` or Slack archives, never posts anywhere except through
 `send-slack` to its configured channel, and never combines standalone Slack
