@@ -80,6 +80,9 @@ Codex session and a Claude session see the same ledger and lock.
   session. If the agent has no scheduler, say so and run once.
 - If the user gives no interval, run once and offer to schedule. Do not pick
   an interval yourself.
+- When another skill runs the sweep as one of its steps (for example
+  `/today`'s pre-briefing step), run one pass, report briefly, and do not
+  offer to schedule.
 - `/ingest-sweep stop`: stop the recurring pass.
 - `/ingest-sweep only mail,raw` or `skip slack`: limit channels for this run
   or schedule.

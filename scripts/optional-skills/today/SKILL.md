@@ -31,7 +31,9 @@ where attention is needed.
 
 If the wiki's agent instructions (`CLAUDE.md` or `AGENT.md`, usually their
 `Briefings` section) name a step to run before a briefing, such as an ingest
-sweep, run it once first. If it
+sweep, run it once first. Run it as part of the briefing: one pass, no offer to
+schedule it, and no questions that would hold up the briefing. Anything it
+needs to ask goes into the briefing (for a sweep, as open questions). If it
 ran within the last few minutes, skip it and say when it ran (for example
 "swept at 07:52"). If the instructions name no such step, go straight to Step 1.
 `/today` itself never ingests.
