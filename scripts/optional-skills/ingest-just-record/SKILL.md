@@ -37,15 +37,17 @@ handled at the supervisor agent layer.
 
 ## Configuration Files
 
-This skill requires two files in its own directory. The exact path depends on
-how the skill is installed:
+This skill requires two files in its own directory, the folder that holds this
+`SKILL.md`:
 
-- Codex repo-local install:
-  - `./skills/ingest-voice/config.md` — JustPressRecord path and speaker name
-  - `./skills/ingest-voice/processed.txt` — append-only manifest of evaluated filenames
-- Claude Code-style install:
-  - `.claude/skills/ingest-voice/config.md` — JustPressRecord path and speaker name
-  - `.claude/skills/ingest-voice/processed.txt` — append-only manifest of evaluated filenames
+- `config.md` — JustPressRecord path and speaker name
+- `processed.txt` — append-only manifest of evaluated filenames
+
+Setup installs the skill as `ingest-just-record` (`.claude/skills/ingest-just-record/`
+for Claude Code, `./skills/ingest-just-record/` for Codex), although the skill
+is named `ingest-voice`. An older install may use an `ingest-voice` folder
+instead. Use whichever folder this `SKILL.md` is in; do not create a second
+one.
 
 If either is missing, run first-time setup (Step 1).
 
@@ -76,9 +78,8 @@ directory. A typical path looks like:
 /Users/{user}/Library/Mobile Documents/iCloud~com~{developer}~JustPressRecord/Documents/
 ```
 
-Once confirmed, write `config.md` in the skill's own directory
-(`./skills/ingest-voice/` or `.claude/skills/ingest-voice/`, depending on
-the installation):
+Once confirmed, write `config.md` in the skill's own directory (the folder
+that holds this `SKILL.md`):
 
 ```
 # ingest-voice config
