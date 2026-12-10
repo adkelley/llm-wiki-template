@@ -34,7 +34,8 @@ LLM Wiki.
   into user projects.
 - `scripts/claude/` contains Claude Code setup and the `CLAUDE.md` template
   copied into user projects.
-- `scripts/obsidian/` contains Obsidian setup helpers.
+- `scripts/obsidian/` contains optional setup helpers for users who browse
+  their wiki in Obsidian. The wiki itself does not depend on Obsidian.
 - `scripts/optional-skills/` contains reusable skill templates that setup
   scripts can install into a user's wiki environment.
 - `commit.md` is local/generated commit guidance and is ignored by Git.
@@ -71,7 +72,8 @@ The user may ask for research to inform new LLM Wiki features. Examples:
 - manifests for processed notes, mail, voice memos, or imported files
 - frontmatter schemas for source provenance and confidence
 - routing logic for deciding which raw sources belong in which wiki
-- Obsidian metadata or cache integration
+- integration with viewers such as Obsidian (metadata or cache), kept
+  optional
 - local search and retrieval tools such as `qmd`
 
 For research tasks:

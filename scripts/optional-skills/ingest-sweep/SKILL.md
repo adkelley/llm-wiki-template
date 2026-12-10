@@ -237,9 +237,19 @@ For each archive under `raw/Slack/`:
    message to the bot:
    - Answer from the wiki only, including what this pass ingested. Give facts
      that change over time with their source and as-of date ("As of the
-     January 14 status page…"). Before saying the wiki doesn't know, read anything
-     the asker attached. If it is still unanswerable, say so and name what
-     would settle it.
+     January 14 status page…").
+   - Before saying the wiki doesn't know, read anything the asker attached.
+     If the wiki sits inside a larger project folder, also look in the
+     project's folders that are not linked into `raw/` (the folders
+     `link_raw_sources.sh` would link). A file found there is not yet a
+     source: name it in the reply ("the latest budget, v5, is in Finance/ but
+     not yet in the wiki"), do not answer from its contents, and add a
+     pending question offering to link and ingest it. If the question is
+     still unanswerable, say so and name what would settle it.
+   - Sign each reply with the Slack sign-off from the `Briefings` section of
+     `CLAUDE.md` or `AGENT.md`, if one is set. Mention people the way
+     `send-slack` describes: a one-word `@handle`, or `<@USERID>` for anyone
+     whose name is more than one word.
    - If replies are authorized (`[slack] auto_reply = true`, or the user
      said so when starting the sweep), send it with `slack_send.py send
      --database <archive>/slackdump.sqlite --message-ts <ts> --message

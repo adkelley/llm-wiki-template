@@ -1008,7 +1008,7 @@ Settings for `/today` and other briefings, if that skill is installed. Leave a
 line as `none` to turn it off.
 
 - Before a briefing, run: none <!-- for example: /ingest-sweep -->
-- Slack sign-off: none <!-- for example: — wiki-bot -->
+- Slack sign-off: none <!-- for example: — wiki-bot; also used to sign sweep replies -->
 
 ## Git Procedure
 After every ingest, lint, or wiki update operation, commit the changes
