@@ -181,9 +181,15 @@ Use `{skills_root}/ingest-mail/scan_mail.py` with `--skill-dir
 
 ## Step 3 - Apple Notes and voice memos
 
-Run each usable channel with its own skill's scan, decisions and finalize
-commands, and the same yes / no / ambiguous triage as mail. Follow that
-skill's rules on what qualifies.
+Run each usable channel through its own skill, with the same yes / no /
+ambiguous triage as mail, and follow that skill's rules on what qualifies.
+
+- **Apple Notes** has scan, decisions and finalize commands, like mail.
+- **Voice memos** (`ingest-voice`) have no scan command. Follow its steps:
+  list the recordings folder, skip the file names already in its
+  `processed.txt`, transcribe and evaluate the rest, then append them to
+  `processed.txt`. Skip its own commit step; the sweep commits once at the
+  end (Step 6).
 
 ## Step 4 - Otter (only when enabled)
 

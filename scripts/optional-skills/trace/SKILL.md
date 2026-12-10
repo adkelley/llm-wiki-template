@@ -7,7 +7,7 @@ description:
   intellectual arc, and files the resulting trace back as a new wiki page so the exploration
   compounds. Trigger whenever the user types `/trace [concept]`, asks how their thinking on X
   evolved, wants to see when a concept first appeared, asks "has my view on X shifted?", or says
-  "trace X through my wiki/vault/notes". Also trigger for "when did I first encounter X", "show me
+  "trace X through my wiki or notes". Also trigger for "when did I first encounter X", "show me
   my history with X", "how has X developed across my reading", or any phrasing implying longitudinal
   concept archaeology across a personal knowledge base. Always read the wiki before responding —
   never reconstruct an arc from memory or guesswork. If the wiki can't be found, say so and ask
