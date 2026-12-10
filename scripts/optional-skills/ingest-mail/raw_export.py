@@ -171,13 +171,17 @@ def html_to_text(html: str) -> str:
     return parser.text()
 
 
-def extract_body_text(raw_source: str) -> tuple[str | None, list[str]]:
-    """Return (body text, attachment notes) from a raw RFC 5322 message.
+HTML_MARKER = "[Converted from HTML; this message has no plain-text part.]"
+
+
+def extract_body_text(raw_source: str) -> tuple[str | None, list[str], str]:
+    """Return (body text, attachment notes, body source) from a raw message.
 
     text/plain parts are preferred. When a message has no non-empty
     text/plain part, its text/html parts are converted to plain text instead.
-    Base64 attachment data and routing headers are dropped; attachments are
-    listed by filename and size.
+    The body source is "text/plain", "text/html" or "none". Base64 attachment
+    data and routing headers are dropped; attachments, including inline
+    images, are listed by filename (or content type) and size.
     """
 
     message = message_from_string(raw_source, policy=policy.default)
@@ -198,13 +202,19 @@ def extract_body_text(raw_source: str) -> tuple[str | None, list[str]]:
             plain.append(part_text(part))
         elif content_type == "text/html":
             html.append(part_text(part))
+        elif part.get_content_maintype() != "text":
+            # An inline image or other part without a filename, such as an
+            # image referenced from the HTML by Content-ID.
+            size = len(part.get_payload(decode=True) or b"")
+            attachments.append(f"{content_type} ({format_size(size)})")
 
     pieces = [piece.strip("\n") for piece in plain if piece.strip()]
-    if not pieces:
-        pieces = [text for text in (html_to_text(h) for h in html) if text]
-    if not pieces:
-        return None, attachments
-    return "\n\n".join(pieces), attachments
+    if pieces:
+        return "\n\n".join(pieces), attachments, "text/plain"
+    pieces = [text for text in (html_to_text(h) for h in html) if text]
+    if pieces:
+        return "\n\n".join(pieces), attachments, "text/html"
+    return None, attachments, "none"
 
 
 def raw_message_text(candidate: Candidate) -> str:
@@ -212,9 +222,11 @@ def raw_message_text(candidate: Candidate) -> str:
         raise RawWriteError("Cannot write raw source without message text")
 
     envelope = candidate.envelope
-    body, attachments = extract_body_text(candidate.message.text)
+    body, attachments, body_source = extract_body_text(candidate.message.text)
     if body is None:
         body = "[This message has no readable text/plain or text/html body.]"
+    elif body_source == "text/html":
+        body = f"{HTML_MARKER}\n\n{body}"
     if attachments:
         body += "\n\nAttachments not included: " + "; ".join(attachments)
     return "\n".join(
@@ -228,6 +240,7 @@ def raw_message_text(candidate: Candidate) -> str:
             f"To: {format_addresses(envelope.to_addrs)}",
             f"Date: {envelope.date or ''}",
             "Capture method: Himalaya CLI",
+            f"Body source: {body_source}",
             "",
             body,
             "",

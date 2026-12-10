@@ -422,6 +422,7 @@ From: {from}
 To: {to}
 Date: {date}
 Capture method: Himalaya CLI
+Body source: {text/plain | text/html | none}
 
 {verbatim plain text message body}
 
@@ -437,9 +438,14 @@ The body is the decoded `text/plain` part of the message, not the full RFC
 HTML alternative is ignored when a `text/plain` part exists. If a message is
 HTML-only (or its `text/plain` part is empty), the HTML part is converted to
 plain text: tags, styles, and scripts are removed, paragraphs and list items
-become line breaks, and link URLs are kept in parentheses. Attachments are
-listed on one line as `Attachments not included: {filename} ({size})`. If a
-message has neither a `text/plain` nor a `text/html` body, the body says so.
+become line breaks, and link URLs are kept in parentheses. The body then opens
+with `[Converted from HTML; this message has no plain-text part.]`.
+`Body source` records which part the body came from, so a source page can say
+when its text was converted. Attachments, including inline images, are listed
+on one line as `Attachments not included: {filename} ({size})`; an inline image
+without a filename is listed by its content type. If a message has neither a
+`text/plain` nor a `text/html` body, `Body source` is `none` and the body says
+so.
 
 Do not paraphrase or clean the approved message body. Do not include
 attachments in v1. If the email is mostly attachment or image content, skip it

@@ -1712,6 +1712,48 @@ class RawExportBodyTests(unittest.TestCase):
         self.assertNotIn("color: red", content)
         self.assertNotIn("track()", content)
         self.assertNotIn("no readable", content)
+        self.assertIn("Body source: text/html\n", content)
+        self.assertIn(raw_export.HTML_MARKER + "\n\nHi team,", content)
+
+    def test_plain_text_body_is_not_marked_as_converted(self) -> None:
+        message = (
+            "From: A <a@example.com>\r\nMIME-Version: 1.0\r\n"
+            'Content-Type: multipart/alternative; boundary="b"\r\n\r\n'
+            "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPLAIN BODY\r\n"
+            "--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+            "<div>HTML BODY</div>\r\n--b--\r\n"
+        )
+        content = raw_export.raw_message_text(self.candidate(message))
+
+        self.assertIn("Body source: text/plain\n", content)
+        self.assertIn("PLAIN BODY", content)
+        self.assertNotIn("HTML BODY", content)
+        self.assertNotIn(raw_export.HTML_MARKER, content)
+
+    def test_html_body_with_inline_image_lists_the_image(self) -> None:
+        message = (
+            "From: A <a@example.com>\r\nMIME-Version: 1.0\r\n"
+            'Content-Type: multipart/related; boundary="r"\r\n\r\n'
+            "--r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+            '<p>Chart below.</p><img src="cid:chart1"><p>Thanks</p>\r\n'
+            "--r\r\nContent-Type: image/png\r\nContent-ID: <chart1>\r\n"
+            "Content-Transfer-Encoding: base64\r\n\r\n"
+            "iVBORw0KGgoAAAANSUhEUg==\r\n"
+            "--r\r\nContent-Type: image/jpeg; name=\"logo.jpg\"\r\n"
+            'Content-Disposition: inline; filename="logo.jpg"\r\n'
+            "Content-ID: <logo>\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+            "/9j/4AAQSkZJRg==\r\n--r--\r\n"
+        )
+        content = raw_export.raw_message_text(self.candidate(message))
+
+        self.assertIn("Body source: text/html\n", content)
+        self.assertIn("Chart below.\n\nThanks", content)
+        self.assertIn(
+            "Attachments not included: image/png (16 B); logo.jpg (10 B)", content
+        )
+        self.assertNotIn("iVBORw0KGgo", content)
+        self.assertNotIn("/9j/4AAQ", content)
+        self.assertNotIn("cid:", content)
 
     def test_empty_plain_part_falls_back_to_html(self) -> None:
         message = (
@@ -1734,6 +1776,7 @@ class RawExportBodyTests(unittest.TestCase):
         content = raw_export.raw_message_text(self.candidate(message))
 
         self.assertIn("no readable text/plain or text/html body", content)
+        self.assertIn("Body source: none\n", content)
         self.assertNotIn("iVBORw0KGgo", content)
 
     def test_normalized_thread_subject_strips_gateway_tags(self) -> None:
