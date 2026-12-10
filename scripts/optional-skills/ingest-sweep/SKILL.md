@@ -94,7 +94,8 @@ Codex session and a Claude session see the same ledger and lock.
 3. **Pending questions.** Read `pending.jsonl`. An entry without
    `answered_at` is open. Do not ask it again (see "Pending questions").
 4. **Discover channels.** A channel runs only when its skill is installed
-   (`{skills_root}/<skill>/SKILL.md` exists) and usable (its required config
+   (a folder under `{skills_root}` whose `SKILL.md` has that `name:`; the
+   folder name can differ) and usable (its required config
    exists and its read-only check passes). A channel that fails the check is
    reported as `unavailable: <reason>` and skipped; the rest still run.
    `disabled` in config removes a channel. Config never adds a channel whose
@@ -105,7 +106,7 @@ Codex session and a Claude session see the same ledger and lock.
    | 1 | raw | `scan-raw` | `python3 scripts/wiki/ingest_guard.py audit` runs |
    | 2 | mail | `ingest-mail` | `config.toml` exists and `scan_mail.py preflight` passes |
    | 3 | apple-notes | `ingest-apple-notes` | `config.toml` exists and `scan_notes.py preflight` passes |
-   | 4 | voice | `ingest-just-record` | `config.md` names a recordings folder that exists |
+   | 4 | voice | `ingest-voice` (template folder `ingest-just-record`) | `config.md` names a recordings folder that exists |
    | 5 | otter | `ingest-otter-transcript` | `[otter] poll = true` in config and `OTTER_API_KEY` is set |
    | last | slack | `ingest-slack` + `refresh-slack` (+ `send-slack` for replies) | archives exist under `raw/Slack/` and the refresh succeeds |
 
@@ -189,7 +190,10 @@ stays on request only.
 
 For each archive under `raw/Slack/`:
 
-1. Run `refresh_slack.sh <archive>`.
+1. Run `refresh_slack.sh <archive>` from the installed `refresh-slack`
+   skill (`{skills_root}/refresh-slack/`). If an older copy also sits inside
+   `{skills_root}/ingest-slack/refresh-slack/`, do not run it; it is no longer
+   updated. Report it once so the user can remove it by re-running setup.
    - On "another refresh is already running", skip this archive for this
      pass and say so. That is a concurrent refresh, not a failure.
    - On any other failure, report it and skip the archive. A failed refresh
@@ -209,7 +213,12 @@ For each archive under `raw/Slack/`:
      conversation, ingest them separately and add a pending question offering
      to combine them.
 4. **Replies** (only if `send-slack` is installed and configured). Run
-   `slack_send.py candidates`. For each unanswered message to the bot:
+   `slack_send.py candidates --database <archive>/slackdump.sqlite`, for
+   the same archive as step 2. Pass that `--database` to every
+   `slack_send.py` call, so replies always go against the archive that was
+   just refreshed. Run this step only for the archive of send-slack's
+   configured channel; for other archives, skip it. For each unanswered
+   message to the bot:
    - Answer from the wiki only, including what this pass ingested. Give facts
      that change over time with their source and as-of date ("As of the
      January 14 status page…"). Before saying the wiki doesn't know, read anything
@@ -217,7 +226,8 @@ For each archive under `raw/Slack/`:
      would settle it.
    - If replies are authorized (`[slack] auto_reply = true`, or the user
      said so when starting the sweep), send it with `slack_send.py send
-     --message-ts <ts> --message '<text>' --confirm`, log a `query` entry in
+     --database <archive>/slackdump.sqlite --message-ts <ts> --message
+     '<text>' --confirm`, log a `query` entry in
      `wiki/log.md`, and record it in the ledger.
    - Otherwise add a pending question with the exact draft, so the user can
      approve it.
@@ -326,9 +336,11 @@ rebuilt, and that noise shows as counts only.
 
 ## Step 6 - Finish
 
-1. If any wiki page changed, run `python3 scripts/wiki/check_supersession.py`
-   and `python3 scripts/wiki/check_source_links.py`. Fix only unambiguous
-   issues; report the rest.
+1. If any wiki page changed, run `python3 scripts/wiki/check_supersession.py`,
+   `python3 scripts/wiki/check_source_links.py` and, if this pass created a
+   page, `python3 scripts/wiki/check_page_names.py`. Fix only unambiguous
+   issues; report the rest. Never rename a page during a sweep; a shared name
+   becomes a pending question.
 2. Commit only when a wiki page or tracked ingest state changed. A pass with
    nothing new makes no commit and no `wiki/log.md` entry. Follow the wiki's
    Git Procedure: one commit per pass, with a message naming each ingested
