@@ -175,6 +175,14 @@ class CheckSourceLinksTests(unittest.TestCase):
         self.assertEqual(out["problems"], [])
         self.assertEqual(code, 0)
 
+    def test_heading_anchor_on_a_name_containing_hash_resolves(self):
+        self.raw("F/Plan #2.md")
+        self.page("a.md", 'source_file: "[[raw/F/Plan #2.md#Heading]]"')
+        self.page("b.md", 'source_file: "[[raw/F/Plan #2#Heading]]"')
+        self.page("c.md", 'source_file: "[[raw/F/Plan #3.md#Heading]]"')
+        _, out = self.run_check()
+        self.assertEqual([p["page"] for p in out["problems"]], ["wiki/sources/c.md"])
+
     def test_missing_file_with_brackets_reports_full_link(self):
         self.page("a.md", 'source_file: "[[raw/Gone [v2].pdf]]"')
         _, out = self.run_check()

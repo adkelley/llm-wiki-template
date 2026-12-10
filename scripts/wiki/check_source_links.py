@@ -21,8 +21,8 @@ Links resolve as the schema's Links section defines (CLAUDE.md or AGENT.md):
 relative to the wiki root, following symlinks, because raw/ often holds
 symlinks to folders outside the project. A target without an extension is also
 tried with `.md`, so `[[raw/note]]` matches `raw/note.md`. File names
-may contain `#`, `[` or `]`: the literal path is tried first, and only then the
-part before `#`, read as a heading anchor.
+may contain `#`, `[` or `]`: the literal path is tried first, then the path
+cut at each `#` from the right, reading the rest as a heading anchor.
 """
 
 from __future__ import annotations
@@ -112,9 +112,14 @@ def missing_flag(frontmatter: list[str]) -> str | None:
 
 
 def resolve(root: Path, target: str) -> bool:
+    # Try the literal name first, then cut at each "#" from the right, so a
+    # heading anchor works even when the file name itself contains "#":
+    # [[raw/note#Heading]] and [[raw/Plan #2.md#Heading]].
     candidates = [target]
-    if "#" in target:
-        candidates.append(target.split("#", 1)[0])  # [[raw/note#Heading]]
+    head = target
+    while "#" in head:
+        head = head.rsplit("#", 1)[0]
+        candidates.append(head)
     for candidate in candidates:
         path = root / candidate.strip()
         if path.exists() or (not path.suffix and path.with_suffix(".md").exists()):
