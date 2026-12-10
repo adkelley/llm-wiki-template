@@ -41,6 +41,16 @@ class ScanNotesTest(unittest.TestCase):
             partial(scan_notes.scan_candidates_from_notes, now=FIXED_NOW),
         )
 
+    def test_parse_note_datetime_treats_naive_timestamps_as_utc(self):
+        parsed = scan_notes.parse_note_datetime("2026-05-12T09:00:00")
+        self.assertEqual(parsed, datetime(2026, 5, 12, 9, 0, tzinfo=UTC))
+        self.assertEqual(
+            scan_notes.parse_note_datetime("2026-05-12T09:00:00-07:00"),
+            datetime(2026, 5, 12, 16, 0, tzinfo=UTC),
+        )
+        self.assertIsNone(scan_notes.parse_note_datetime("not a date"))
+        self.assertIsNone(scan_notes.parse_note_datetime(None))
+
     def write_config(self, skill_dir: Path) -> None:
         (skill_dir / "config.toml").write_text(
             "\n".join(

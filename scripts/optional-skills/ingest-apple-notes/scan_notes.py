@@ -219,60 +219,6 @@ def export_approved(skill_dir: Path, decisions_path: Path) -> list[RawWriteResul
     return results
 
 
-def parse_note_datetime(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
-
-
-def filter_notes_by_scan_window(
-    notes: list[Note],
-    scan_window_days: int,
-    now: datetime | None = None,
-) -> tuple[list[Note], list[Exclusion]]:
-    current = now if now is not None else datetime.now(UTC)
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=UTC)
-    current = current.astimezone(UTC)
-
-    cutoff = current.timestamp() - (scan_window_days * 24 * 60 * 60)
-
-    included: list[Note] = []
-    excluded: list[Exclusion] = []
-
-    for note in notes:
-        modified = parse_note_datetime(note.modified_at)
-        if modified is None:
-            excluded.append(
-                Exclusion(
-                    note_id=note.note_id,
-                    title=note.title,
-                    reason="missing or unparsable modified_at",
-                )
-            )
-            continue
-
-        if modified.timestamp() < cutoff:
-            excluded.append(
-                Exclusion(
-                    note_id=note.note_id,
-                    title=note.title,
-                    reason="outside scan window",
-                )
-            )
-            continue
-
-        included.append(note)
-
-    return included, excluded
-
-
 def main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
