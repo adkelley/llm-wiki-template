@@ -75,6 +75,17 @@ A page whose raw file is gone for good can say so with
 `missing_flag_stale` if the file reappears. It exits 1 when it finds any
 problem and 0 otherwise. It follows symlinks and does not change any file.
 
+A second checker finds page names used by more than one page under `wiki/`,
+which makes every `[[name]]` link to them ambiguous:
+
+```bash
+python3 scripts/wiki/check_page_names.py
+```
+
+It compares names without regard to case, lists the pages that share each
+name with how many wikilinks use it, and exits 1 when it finds any. The lint
+workflow runs it too.
+
 This is useful when the wiki is stored inside a larger project folder and
 source material should remain in its original folders rather than being
 copied into `raw/`. Existing links are left unchanged when they point to the

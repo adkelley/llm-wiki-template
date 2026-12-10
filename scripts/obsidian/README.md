@@ -1,6 +1,6 @@
 # Obsidian Setup
 
-If you use [Obsidian](https://obsidian.md/) as your IDE, this setup script helps configure the repository for an Obsidian-based LLM wiki workflow.
+Obsidian is optional: the wiki is plain markdown with wikilinks and works in any viewer. If you use [Obsidian](https://obsidian.md/) to browse it, this setup script helps configure the repository for it.
 
 Run:
 

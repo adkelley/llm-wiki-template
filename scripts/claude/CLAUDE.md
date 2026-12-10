@@ -914,8 +914,10 @@ When I ask a question:
 When I say “lint” or “health check”:
 
 1. Check the structural integrity of the wiki:
-    - broken or invalid `[[wiki-links]]`, and ambiguous ones whose name matches
-      more than one page under `wiki/` (see Links)
+    - broken or invalid `[[wiki-links]]`
+    - ambiguous page names — run `python3 scripts/wiki/check_page_names.py`
+      and report each name more than one page uses (see Links), most-linked
+      first. Propose which page to rename; rename only when I confirm.
     - orphan pages (no inbound links)
     - duplicate or missing stable IDs
     - invalid or incomplete frontmatter
