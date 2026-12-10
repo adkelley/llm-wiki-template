@@ -1007,7 +1007,8 @@ After EVERY session (or when the user says `/close`), update `wiki/hot.md`:
 ## Briefings
 
 Settings for `/today` and other briefings, if that skill is installed. Leave a
-line as `none` to turn it off.
+line as `none` to turn it off. Setup asks for these when it installs `/today`
+or `ingest-sweep`, and keeps them when it updates this file.
 
 - Before a briefing, run: none <!-- for example: /ingest-sweep -->
 - Slack sign-off: none <!-- for example: — wiki-bot; also used to sign sweep replies -->

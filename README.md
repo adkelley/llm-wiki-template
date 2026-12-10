@@ -158,6 +158,9 @@ The generated `.claude/settings.local.json` config stores Claude Code auto-memor
 - existing files are preserved where possible
 - setup can update installed optional skills; it keeps each skill's config and
   state files
+- installing or updating `today` asks for the `Briefings` settings: a Slack
+  sign-off and, if `ingest-sweep` is installed, whether to sweep before each
+  briefing
 - after setup, review and customize `CLAUDE.md`
 - be sure to set the `Domain` section in `CLAUDE.md`
 
@@ -184,6 +187,9 @@ This setup script can:
 - existing files are preserved where possible
 - setup can update installed optional skills; it keeps each skill's config and
   state files
+- installing or updating `today` asks for the `Briefings` settings: a Slack
+  sign-off and, if `ingest-sweep` is installed, whether to sweep before each
+  briefing
 - after setup, review and customize `AGENT.md`
 - be sure to set the `Domain` section in `AGENT.md`
 
@@ -226,7 +232,9 @@ for anything the release asks you to do.
 
 4. Run setup again: `scripts/claude/setup.sh` or `scripts/codex/setup.sh`.
    - It updates `CLAUDE.md` or `AGENT.md`. If you edited that file, it asks
-     first and saves a backup.
+     first and saves a backup. It offers to keep your `Domain` and
+     `Briefings` settings in the new copy. Copying the template's
+     `CLAUDE.md` over by hand resets them, so update it through setup.
    - It offers to update each installed skill, keeping the skill's config and
      state files.
    - It offers any new skills.

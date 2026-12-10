@@ -646,6 +646,20 @@ EOF
   printf 'Created send-slack configuration template: %s\n' "$config_file"
 }
 
+# The Briefings helpers live in scripts/lib/briefings.sh. Load them when
+# needed, as the Slack installer does, so this file can be sourced on its own.
+load_briefings_lib() {
+  source "$repo_root/scripts/lib/briefings.sh"
+}
+
+configure_briefings_for_skills() {
+  local destination_path="$1"
+  local domain_file="$2"
+
+  load_briefings_lib
+  configure_briefings "$domain_file" "$(dirname "$destination_path")"
+}
+
 initialize_optional_skill() {
   local skill_name="$1"
   local destination_path="$2"
@@ -662,6 +676,12 @@ initialize_optional_skill() {
     mkdir -p "$repo_root/.llm-wiki/ingest-sweep"
     ensure_gitignore_patterns "LLM Wiki ingest-sweep: local ledger, pending questions and lock" \
       ".llm-wiki/ingest-sweep/"
+    configure_briefings_for_skills "$destination_path" "$domain_file"
+    return 0
+  fi
+
+  if [ "$skill_name" = "today" ]; then
+    configure_briefings_for_skills "$destination_path" "$domain_file"
     return 0
   fi
 
@@ -838,8 +858,13 @@ install_managed_template() {
   local template_state
   local backup_file
   local existing_domain
+  local existing_run
+  local existing_signoff
 
   template_state="$(template_status "$template_file" "$target_file")"
+  load_briefings_lib
+  existing_run="$(read_briefing_value "$target_file" "$briefing_run_label")"
+  existing_signoff="$(read_briefing_value "$target_file" "$briefing_signoff_label")"
 
   case "$template_state" in
     missing)
@@ -852,6 +877,7 @@ install_managed_template() {
       existing_domain="$(read_domain "$target_file")"
       cp "$template_file" "$target_file"
       configure_domain "$target_file" "$existing_domain" "$target_name"
+      restore_briefings "$target_file" "$existing_run" "$existing_signoff" "$target_name"
       record_installed_template "$template_file" "$target_file"
       echo "Updated $target_name from the latest template"
       ;;
@@ -870,6 +896,7 @@ install_managed_template() {
         echo "Backed up $target_name to $backup_file"
         cp "$template_file" "$target_file"
         configure_domain "$target_file" "$existing_domain" "$target_name"
+        restore_briefings "$target_file" "$existing_run" "$existing_signoff" "$target_name"
         record_installed_template "$template_file" "$target_file"
         echo "Updated $target_name from the latest template; backup saved to $backup_file"
       else
