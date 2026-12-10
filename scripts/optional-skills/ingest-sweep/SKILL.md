@@ -212,9 +212,13 @@ For each archive under `raw/Slack/`:
      is never "nothing new".
    - If `latest.json` shows a successful refresh within the last few minutes,
      you may reuse it instead of refreshing again.
-2. Run `slack_ingest.py threads --no-prompt --database
+2. Run `slack_ingest.py inspect --database <archive>/slackdump.sqlite`.
+   If it fails (not a Slackdump database, missing tables, unreadable file),
+   report it and skip the archive. Its output names the archive's channel;
+   use that to decide whether the replies in item 5 apply to this archive.
+3. Run `slack_ingest.py threads --no-prompt --database
    <archive>/slackdump.sqlite --format json`.
-3. **Ingest first, answer second.** Ingest every new thread group (one
+4. **Ingest first, answer second.** Ingest every new thread group (one
    source page per group, then `record`) before drafting any reply. A later
    message in the same pass may already answer an earlier one.
    - Bot posts are skipped by rule, so they are not candidates. Read them in
@@ -224,9 +228,9 @@ For each archive under `raw/Slack/`:
    - Never combine standalone messages. If adjacent messages look like one
      conversation, ingest them separately and add a pending question offering
      to combine them.
-4. **Replies** (only if `send-slack` is installed and configured). Run
+5. **Replies** (only if `send-slack` is installed and configured). Run
    `slack_send.py candidates --database <archive>/slackdump.sqlite`, for
-   the same archive as step 2. Pass that `--database` to every
+   the same archive as step 3. Pass that `--database` to every
    `slack_send.py` call, so replies always go against the archive that was
    just refreshed. Run this step only for the archive of send-slack's
    configured channel; for other archives, skip it. For each unanswered
@@ -383,9 +387,9 @@ Otherwise, at most one line per item, in sweep order:
 wiki's agent instructions, such as "Before `/today`, run `/ingest-sweep`
 once." `/today` Step 0 runs whatever step the instructions name. If a sweep
 finished within the last few minutes, `/today` can skip it and say "swept at
-HH:MM". When the ledger exists, `/today` can build its "Ingested since last
-briefing" block and its open-questions digest from the ledger and
-`pending.jsonl`, using its Slack audience rules for anything posted.
+HH:MM". `/today` builds its "Ingested since last briefing" block from `wiki/log.md`
+and the ledger, and lists the open questions from `pending.jsonl` in its
+terminal briefing. Open questions never go into the Slack version.
 
 ## Optional config (`{skill_dir}/config.toml`)
 

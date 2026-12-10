@@ -51,6 +51,10 @@ If these files don't exist or can't be found, ask the user where their wiki live
 
 ---
 
+If `.llm-wiki/ingest-sweep/pending.jsonl` exists, read it too. Each line is a
+question a sweep could not settle on its own. The latest line for an `id` is
+its current state, and an `id` whose latest line has no `answered_at` is open.
+
 ### Step 2 — Read Relevant Wiki Pages
 
 Based on what index.md and log.md reveal, read the specific wiki pages that seem most active
@@ -103,9 +107,19 @@ Select exactly **3** focuses. Not 2, not 4. Prioritization is the skill.
      to review, orphan pages to link, a question the log shows was asked
      but not yet resolved]
 
+❓ Open questions ([N]):
+   • [Only when pending.jsonl has open questions. One line each, oldest
+     first: the item, the question and its options, and how many days it
+     has been open. Show at most 5 and say how many more there are.]
+
 🔍 Wiki health: [One sentence on the state of the wiki — e.g. "Log shows
    no lint pass in 3 weeks" or "Index looks current as of yesterday's ingest"]
 ```
+
+Mark any open question that will expire within 2 days (see the sweep's
+`expire_questions_after_days`), because an unanswered question is then closed
+as do-not-ingest. Answer a question only when the user does, and record the
+answer the way the `ingest-sweep` skill describes.
 
 Keep the tone direct. This is a briefing, not a summary. Every sentence should connect
 to something real in the wiki.
@@ -188,8 +202,9 @@ channel, follow them. Otherwise:
   that work, and follow-ups to the bot's own earlier posts.
 - **Keep in the session:** personal items and other projects; tooling, skill
   or setup issues; wiki-internal lint and health details; counts of skipped or
-  noise messages; and sensitive or speculative points (contradictions,
-  inferences) that nobody in the channel has raised yet.
+  noise messages; the sweep's open questions and draft replies; and sensitive
+  or speculative points (contradictions, inferences) that nobody in the
+  channel has raised yet.
 
 When a focus has both a channel part and a private part, post only the channel
 part and tell the user what you held back.
