@@ -1,0 +1,22 @@
+# Optional ingest-sweep settings. Copy to config.toml in this folder to use.
+# Every key is optional: the sweep runs whichever ingest skills are installed
+# and usable. Config can only narrow or tune that, never add a channel.
+
+disabled = []                    # channels to skip: raw, mail, apple-notes, voice, otter, slack
+expire_questions_after_days = 14 # close unanswered questions as do-not-ingest; 0 = never
+
+[raw]
+noise_globs = ["**/~$*", "**/.DS_Store", "**/*.tmp"]
+
+[mail]
+scan_limit = 25
+auto_move = false                # true: move ingested mail to ingest-mail's project_folder without asking
+noise_senders = []               # e.g. ["*@newsletter.example.com"]
+noise_subjects = []              # e.g. ["Meeting Summary for *"]
+other_projects = []              # names that mark mail as belonging to another project
+
+[otter]
+poll = false                     # true: list recent Otter conversations on every pass
+
+[slack]
+auto_reply = false               # true: post answers to messages addressed to the bot without asking

@@ -1,0 +1,409 @@
+---
+name: ingest-sweep
+description: |
+  Scheduled multi-channel ingest for LLM Wiki users. Trigger when the user
+  types "/ingest-sweep", asks to "check everything", "sweep for new sources",
+  "poll my ingest channels", or asks for a recurring ingest at an interval
+  ("every 10 minutes", "every half hour"). Also trigger for "what did you
+  ingest?" or "give me a rundown" after a sweep. Detects which ingest skills
+  are installed and usable in this wiki, then runs one pass over them: source
+  channels first (raw/, mail, notes, recordings) and Slack last, so questions
+  in Slack are answered from an up-to-date wiki. Ingests what is clearly in
+  scope, records clear noise, asks each real question once, and keeps a ledger
+  of every action. Orchestrates the existing ingest skills; never reimplements
+  them.
+---
+
+# /ingest-sweep - One pass over every available ingest channel
+
+## Purpose
+
+Keep the wiki current without the user watching each ingest. Each pass
+follows the same rules as an attended ingest, asks the user only real
+questions, and records every action so the user can ask later what happened.
+
+This skill orchestrates. Every channel is handled by its own skill and helper
+commands, following that skill's `SKILL.md`. When this file and a channel
+skill differ on how to run a command, the channel skill wins. The wiki's
+agent instructions (`CLAUDE.md` or `AGENT.md`) and memory override both.
+
+**Standing authorization.** Asking for a sweep (once or on a schedule)
+authorizes the agent, for that sweep, to:
+
+- ingest items that are clearly in scope without asking about each one;
+- record clear noise as do-not-ingest through the channel's own skip or
+  decision command.
+
+Two more actions need an authorization the user gives once, either in
+`config.toml` or in the conversation that starts the sweep. Without it they
+become pending questions:
+
+- moving ingested mail to the configured project folder
+  (`[mail] auto_move`); and
+- posting replies to questions addressed to the bot in Slack
+  (`[slack] auto_reply`).
+
+A sweep never deletes, flags or changes the read state of mail, never
+modifies `raw/` or Slack archives, never posts anywhere except through
+`send-slack` to its configured channel, and never combines standalone Slack
+messages into one page.
+
+## Files
+
+| Path | What it is | In Git? |
+|---|---|---|
+| `{skill_dir}/config.toml` | Optional settings. Copy from `config.example.toml`. | no (skill folder) |
+| `.llm-wiki/ingest-sweep/ledger.jsonl` | Append-only record of every sweep action | no (gitignored) |
+| `.llm-wiki/ingest-sweep/pending.jsonl` | Questions waiting for the user | no (gitignored) |
+| `.llm-wiki/ingest-sweep/sweep.lock` | Present while a sweep runs | no (gitignored) |
+
+`{skill_dir}` is where this skill is installed (`.claude/skills/ingest-sweep`
+or `skills/ingest-sweep`). `{skills_root}` below is its parent folder. Setup
+creates `.llm-wiki/ingest-sweep/` and adds it to `.gitignore`. The ledger and
+pending files are local working state: they may name personal mail and must
+not be committed. They are shared by every agent working on this wiki, so a
+Codex session and a Claude session see the same ledger and lock.
+
+## Invocation and scheduling
+
+- `/ingest-sweep`: one pass now.
+- `/ingest-sweep every 10m` (or "every 30 minutes", "hourly"): one pass now,
+  then a recurring pass at the interval the user named. Use the agent's own
+  recurring-task feature (in Claude Code, `/loop 10m /ingest-sweep` or a
+  scheduled task). Tell the user how to stop it, and whether it ends with the
+  session. If the agent has no scheduler, say so and run once.
+- If the user gives no interval, run once and offer to schedule. Do not pick
+  an interval yourself.
+- `/ingest-sweep stop`: stop the recurring pass.
+- `/ingest-sweep only mail,raw` or `skip slack`: limit channels for this run
+  or schedule.
+- `/ingest-sweep rundown [today|since <time>]`, or "what did you ingest?":
+  report from the ledger (see "Rundown"). This does no ingest.
+
+## Step 0 - Lock, load and discover
+
+1. **Lock.** If `.llm-wiki/ingest-sweep/sweep.lock` exists and its
+   `started_at` is less than 30 minutes old, report "previous sweep still
+   running (started HH:MM by <agent>)" and stop. If it is older, report
+   "stale sweep lock removed" and continue. Write the lock as one JSON line:
+   `{"started_at": "<UTC>", "agent": "<agent and session>"}`. Remove it at
+   the end of every path, including failures.
+2. **Rules.** Read `CLAUDE.md` or `AGENT.md` (Domain, Ingest Workflow, Git
+   Procedure) and any memory notes about ingest: senders, folders, document
+   series, other projects, noise.
+3. **Pending questions.** Read `pending.jsonl`. An entry without
+   `answered_at` is open. Do not ask it again (see "Pending questions").
+4. **Discover channels.** A channel runs only when its skill is installed
+   (`{skills_root}/<skill>/SKILL.md` exists) and usable (its required config
+   exists and its read-only check passes). A channel that fails the check is
+   reported as `unavailable: <reason>` and skipped; the rest still run.
+   `disabled` in config removes a channel. Config never adds a channel whose
+   skill is missing.
+
+   | Order | Channel | Skill | Usable when |
+   |---|---|---|---|
+   | 1 | raw | `scan-raw` | `python3 scripts/wiki/ingest_guard.py audit` runs |
+   | 2 | mail | `ingest-mail` | `config.toml` exists and `scan_mail.py preflight` passes |
+   | 3 | apple-notes | `ingest-apple-notes` | `config.toml` exists and `scan_notes.py preflight` passes |
+   | 4 | voice | `ingest-just-record` | `config.md` names a recordings folder that exists |
+   | 5 | otter | `ingest-otter-transcript` | `[otter] poll = true` in config and `OTTER_API_KEY` is set |
+   | last | slack | `ingest-slack` + `refresh-slack` (+ `send-slack` for replies) | archives exist under `raw/Slack/` and the refresh succeeds |
+
+   **Slack always runs last.** It is where people ask the bot questions, so
+   it must see a wiki that already holds this pass's new files and mail.
+   Raw goes first because it is local and cheap, and attachments and
+   transcripts often land there too.
+
+   Skills that work only on a given input (`ingest-youtube` needs a URL,
+   `defuddle` needs a page) have nothing to poll. List them once as "on
+   request only". Never invent inputs for them. Another installed `ingest-*`
+   skill is polled only if its `SKILL.md` documents a non-interactive scan
+   command; otherwise it is listed as "on request only".
+
+## Step 1 - raw/
+
+1. Run `python3 scripts/wiki/ingest_guard.py audit`. Keep the `new` files,
+   and drop `raw/Slack/` (handled in Step 5), `raw/assets/`, and files
+   already in an open pending question.
+2. Route each file, following `scan-raw` and the wiki's Ingest Workflow:
+   - **Noise** (matches `[raw] noise_globs`, is empty, or the guard reports a
+     byte-identical duplicate): `ingest_guard.py skip <path> --reason "<why>"`.
+   - **Moved file** (same hash as an ingested record, new path): repoint the
+     existing source page and the pages citing the old path. Do not create a
+     new page.
+   - **New version of an ingested source** (the guard reports a possible
+     version, or the name follows a known series): follow the wiki's rules for
+     versions and supersession.
+   - **Clearly in scope:** the standard Ingest Workflow, ending with
+     `ingest_guard.py record`.
+   - **Otherwise:** a pending question (path, size, best guess, options:
+     ingest / skip / ignore this folder).
+
+## Step 2 - Mail (ingest-mail)
+
+Use `{skills_root}/ingest-mail/scan_mail.py` with `--skill-dir
+{skills_root}/ingest-mail`.
+
+1. Run `open`. Every open `ambiguous` message must have an open pending
+   question. Add one for any that lacks it (for example, one recorded before
+   this skill was installed).
+2. Run `scan --include-messages --limit {scan_limit}`. If there are no
+   candidates, go to the next channel.
+3. Run `decisions-template` and set each row:
+   - **yes:** in scope, meaning the message carries a durable claim,
+     decision, document, counterparty interaction or instruction about the
+     wiki's Domain. A message that is only partly in scope is still `yes`.
+   - **no:** noise. It matches `[mail] noise_senders`, `noise_subjects` or
+     `other_projects`, or it is a newsletter, marketing, a receipt, an
+     auto-reply, or a calendar invite with no content.
+   - **ambiguous:** only when "Deciding vs. asking" gives no basis. Add a
+     pending question with the subject, sender, a one-line summary and the
+     options (ingest / ignore / ignore this sender).
+4. Run `export-approved`, then the standard Ingest Workflow for each raw
+   file.
+5. Run `finalize` with **all** rows, `ambiguous` included. `scan` then stops
+   offering an ambiguous message every pass, and `open` keeps listing it
+   until it is answered.
+6. **File ingested mail.** If the mail skill has `project_folder` set and
+   moves are authorized, run `move-approved --decisions <file> --confirm`
+   for the `yes` rows, and record each `old folder:id → new folder:id` in
+   the ledger. A move without a confirmed new ID is recorded as unconfirmed;
+   never guess an ID. If moves are not authorized, add one pending question:
+   "Move N ingested message(s) to {project_folder}? Say 'always' to
+   authorize future moves."
+
+## Step 3 - Apple Notes and voice memos
+
+Run each usable channel with its own skill's scan, decisions and finalize
+commands, and the same yes / no / ambiguous triage as mail. Follow that
+skill's rules on what qualifies.
+
+## Step 4 - Otter (only when enabled)
+
+Otter is polled only when `[otter] poll = true`. List recent conversations
+with the helper's `--list` mode, check each against the guard, and ingest
+transcripts only, never Otter's own summaries. When polling is off, Otter
+stays on request only.
+
+## Step 5 - Slack (always last)
+
+For each archive under `raw/Slack/`:
+
+1. Run `refresh_slack.sh <archive>`.
+   - On "another refresh is already running", skip this archive for this
+     pass and say so. That is a concurrent refresh, not a failure.
+   - On any other failure, report it and skip the archive. A failed refresh
+     is never "nothing new".
+   - If `latest.json` shows a successful refresh within the last few minutes,
+     you may reuse it instead of refreshing again.
+2. Run `slack_ingest.py threads --no-prompt --database
+   <archive>/slackdump.sqlite --format json`.
+3. **Ingest first, answer second.** Ingest every new thread group (one
+   source page per group, then `record`) before drafting any reply. A later
+   message in the same pass may already answer an earlier one.
+   - Bot posts are skipped by rule, so they are not candidates. Read them in
+     each candidate's `context`. When a candidate has `likely_reply_to`,
+     decide whether it answers that bot post. If it does, cite the bot post
+     on the reply's page, as `ingest-slack` describes.
+   - Never combine standalone messages. If adjacent messages look like one
+     conversation, ingest them separately and add a pending question offering
+     to combine them.
+4. **Replies** (only if `send-slack` is installed and configured). Run
+   `slack_send.py candidates`. For each unanswered message to the bot:
+   - Answer from the wiki only, including what this pass ingested. Give facts
+     that change over time with their source and as-of date ("As of the
+     January 14 status page…"). Before saying the wiki doesn't know, read anything
+     the asker attached. If it is still unanswerable, say so and name what
+     would settle it.
+   - If replies are authorized (`[slack] auto_reply = true`, or the user
+     said so when starting the sweep), send it with `slack_send.py send
+     --message-ts <ts> --message '<text>' --confirm`, log a `query` entry in
+     `wiki/log.md`, and record it in the ledger.
+   - Otherwise add a pending question with the exact draft, so the user can
+     approve it.
+   - A question in any other channel is never answered. Add a pending
+     question instead.
+
+## Deciding vs. asking
+
+Ask only when the evidence does not decide. Before adding a question, check:
+
+1. **Memory.** Is there a note about this kind of item (a sender, a folder, a
+   document series, another project)?
+2. **The wiki.** Are the sender, counterparty, series or topic already on
+   entity or source pages? Has a similar item been ingested or recorded as
+   noise before (ingest manifest, mail state, Slack decisions)?
+3. **The ledger.** Was a similar item decided in an earlier sweep?
+
+If any of these points one way, decide that way and put the basis in the
+ledger entry's `detail`. The user can reverse it, and a reversal becomes a
+precedent too. Queue a question only when nothing points either way, or when
+the action is irreversible and outside the standing authorization.
+
+When the user answers, save the answer as a rule so the same kind of item is
+not asked again: a config entry (`noise_senders`, `noise_globs`,
+`other_projects`), an `ingest_guard.py ignore-path`, a Slack skip rule, or a
+memory note. Early in a project, with little memory, expect more questions.
+That is correct, and the number should fall as rules build up.
+
+**Mixed content.** A file or message with real information among noise is
+ingested. Its source page covers the useful part, and the noise is left out
+or noted in one line ("the remaining 40 pages are generic boilerplate").
+Only an item that is noise throughout is recorded as noise.
+
+## Pending questions
+
+`pending.jsonl` holds one JSON object per line:
+
+```json
+{"id":"q-2026-01-15-001","asked_at":"2026-01-15T15:58:10Z","channel":"mail",
+ "item":"Re: Q4 numbers","ref":{"account":"work","folder":"INBOX","envelope_id":"1043"},
+ "question":"Ingest, ignore, or ignore this sender?","options":["ingest","ignore","ignore sender"]}
+```
+
+- Ask each question once, in the report of the sweep that added it. After
+  that, the report shows only a count ("2 questions still open").
+- To answer an entry, append a new line with the same `id` plus
+  `answered_at` and `answer`. Never rewrite earlier lines. The latest line
+  for an `id` is its current state.
+- Apply the answer through the owning skill (ingest, guard `skip` or
+  `ignore-path`, mail `finalize` with the new decision, Slack `skip`, an
+  approved reply, a combine). Then record it in the ledger as
+  `answered_question`.
+- **Expiry.** A question unanswered for `expire_questions_after_days`
+  (default 14; `0` never expires) is closed as do-not-ingest through the
+  owning skill (mail `no`, guard `skip`, Slack permanent skip) with the
+  reason "unanswered N days". It is recorded in the ledger as `expired`, and
+  the next report names it once.
+- If the wiki defines a daily briefing, open questions belong there, not in
+  every sweep report (see "With /today").
+
+## Ledger
+
+Append one JSON line to `.llm-wiki/ingest-sweep/ledger.jsonl` for every
+action, when it happens:
+
+```json
+{"at":"2026-01-15T15:58:10Z","sweep":"2026-01-15T15:55:02Z","channel":"mail",
+ "action":"ingested","item":"Draft project plan","from":"A. Sender","date":"2026-01-14",
+ "page":"wiki/sources/summary-email-draft-project-plan-2026-01-14.md",
+ "about":"Sends the draft plan for review and asks for owners for three milestones"}
+{"at":"2026-01-15T15:58:40Z","sweep":"2026-01-15T15:55:02Z","channel":"mail",
+ "action":"moved","item":"Draft project plan","detail":"INBOX:1042 → Project:36"}
+```
+
+Actions: `ingested`, `repointed`, `superseded`, `moved`, `replied`, `noise`,
+`queued_question`, `answered_question`, `expired`, `channel_unavailable`,
+`error`.
+
+- `sweep` is the start time of the pass, so its actions can be grouped.
+- `about` is one sentence on what the item says, written at ingest time, so
+  a rundown never has to re-read the source.
+- `detail` holds the basis of a decision made without asking.
+- A pass with nothing to do writes nothing.
+
+## Rundown
+
+For "what did you ingest?" or `/ingest-sweep rundown`, read the ledger for
+the window asked for. The default is since the user's last message before the
+sweep started, or else today. Group by channel, in sweep order:
+
+- **Ingested:** one line per item: what it is, who it is from, what it says
+  (`about`), a link to its page, and any follow-up (moved, superseded an
+  earlier version).
+- **Replies posted:** who asked, the question, and the gist of the answer.
+- **Noise:** a count per channel; list subjects only when asked.
+- **Open questions:** whatever is still pending.
+
+Answer from the ledger and the linked pages. Do not rescan. Log the rundown
+as a `query` entry in `wiki/log.md`.
+
+If the ledger is missing, rebuild what you can from durable records:
+`wiki/log.md` and `git log` for ingests, `send-slack-manifest.jsonl` for bot
+posts, mail `state.jsonl` (`moved_from`) for moves, and guard skips, mail
+`no` records and Slack decisions for noise. Say that the rundown was
+rebuilt, and that noise shows as counts only.
+
+## Step 6 - Finish
+
+1. If any wiki page changed, run `python3 scripts/wiki/check_supersession.py`
+   and `python3 scripts/wiki/check_source_links.py`. Fix only unambiguous
+   issues; report the rest.
+2. Commit only when a wiki page or tracked ingest state changed. A pass with
+   nothing new makes no commit and no `wiki/log.md` entry. Follow the wiki's
+   Git Procedure: one commit per pass, with a message naming each ingested
+   item. Never stage `.llm-wiki/ingest-sweep/`.
+3. If recall is configured, run its index update once.
+4. Remove `sweep.lock`.
+
+## Report
+
+Nothing new and no new questions: one line naming the channels swept.
+
+    nothing new (raw, mail, slack) · 2 questions still open
+
+Report an unavailable channel the first time in a session, not on every pass.
+
+Otherwise, at most one line per item, in sweep order:
+
+    Raw: status page v4, 3 new action items (supersedes v3)
+    Mail: ingested 1 (Draft project plan); 8 noise; moved 1 to Project
+    Slack: ingested 1, B. Member: will review the plan this afternoon
+    Replies: answered B. Member in thread 1700000000.000100 ("is the plan logged?")
+    Questions for you (new):
+      1. Mail "Re: Q4 numbers" from x@example.com: ingest, ignore, or ignore sender?
+
+## With /today
+
+`/today` reads the wiki as it is. To have it sweep first, add a line to the
+wiki's agent instructions, such as "Before `/today`, run `/ingest-sweep`
+once." `/today` Step 0 runs whatever step the instructions name. If a sweep
+finished within the last few minutes, `/today` can skip it and say "swept at
+HH:MM". When the ledger exists, `/today` can build its "Ingested since last
+briefing" block and its open-questions digest from the ledger and
+`pending.jsonl`, using its Slack audience rules for anything posted.
+
+## Optional config (`{skill_dir}/config.toml`)
+
+Every key is optional. Discovery decides what runs; config only narrows or
+tunes it. See `config.example.toml`.
+
+```toml
+disabled = []                    # channels to skip, e.g. ["apple-notes"]
+expire_questions_after_days = 14 # 0 keeps open questions forever
+
+[raw]
+noise_globs = ["**/~$*", "**/.DS_Store", "**/*.tmp"]
+
+[mail]
+scan_limit = 25
+auto_move = false                # move ingested mail to project_folder without asking
+noise_senders = []               # e.g. ["*@newsletter.example.com"]
+noise_subjects = []              # e.g. ["Meeting Summary for *"]
+other_projects = []              # names that mark mail for a different project
+
+[otter]
+poll = false
+
+[slack]
+auto_reply = false               # post answers to bot mentions without asking
+```
+
+## Safety rules
+
+- Every action goes in the ledger. If it is not in the ledger, it did not
+  happen.
+- Post only through `send-slack`, to its configured channel, and only replies
+  the user authorized. Never use Slack OAuth or the Web API.
+- Never modify `raw/` or Slack archives. In the mailbox, only move ingested
+  messages to the configured project folder, and only when authorized. Never
+  delete, flag, or change read state.
+- Never decide an item that is still ambiguous after "Deciding vs. asking".
+  Never ask a question twice, or one an earlier answer already settles.
+- Never combine standalone Slack messages without the user.
+- Never answer a Slack question before this pass's source channels have been
+  ingested.
+- A failed or unavailable channel is reported, never treated as "nothing
+  new".
+- Stop and report on malformed state, manifests or config. Do not fall back
+  to a directory listing.

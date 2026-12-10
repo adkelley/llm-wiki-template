@@ -1,0 +1,10 @@
+lookback_days = 14
+raw_output_dir = "raw/"
+accounts = ["personal"]
+folders = ["INBOX"]
+max_messages_per_folder = 25
+max_thread_context_messages = 5
+wiki = "your-wiki-name"
+# Optional. Mailbox folder where approved, ingested messages may be filed.
+# The skill only moves messages after you approve, and only if this folder exists.
+# project_folder = "your-project-folder"
