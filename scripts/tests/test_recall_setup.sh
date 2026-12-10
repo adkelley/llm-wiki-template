@@ -49,8 +49,18 @@ assert_status() {
 load_setup() {
   local setup_file="$1"
 
-  # Load definitions without executing the interactive main function.
-  source <(awk '/^main "\$@"$/ { exit } { print }' "$setup_file")
+  # Load definitions without executing the interactive main function. Stop at
+  # a bare `main "$@"` or, failing that, at the script's last BASH_SOURCE
+  # check, which calls main. Otherwise the whole setup runs against the real
+  # repository and waits for answers.
+  source <(awk '
+    NR == FNR {
+      if (!bare && /^main "\$@"$/) bare = FNR
+      if (/^if \[\[ "\$\{BASH_SOURCE\[0\]\}"/) last = FNR
+      next
+    }
+    FNR < (bare ? bare : (last ? last : FNR + 1))
+  ' "$setup_file" "$setup_file")
   set +e
 }
 
