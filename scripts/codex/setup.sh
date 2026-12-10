@@ -793,7 +793,7 @@ install_new_skill() {
   local destination_path="$2"
   local skill_name="$3"
 
-  sync_skill_files "$skill_path" "$destination_path"
+  sync_skill_files "$skill_path" "$destination_path" || return 1
   echo "Installed $skill_name"
 }
 
@@ -802,8 +802,20 @@ update_existing_skill() {
   local destination_path="$2"
   local skill_name="$3"
 
-  sync_skill_files "$skill_path" "$destination_path" true
+  sync_skill_files "$skill_path" "$destination_path" true || return 1
   echo "Updated $skill_name files"
+}
+
+# A copy fails when the template files cannot be read, most often because the
+# wiki sits in a cloud-synced folder and the files are online-only.
+report_unreadable_skill() {
+  local skill_name="$1"
+  local skill_path="$2"
+
+  printf 'Could not copy every file of %s, so it was not fully updated.\n' "$skill_name" >&2
+  printf '  Source: %s\n' "${skill_path#"$repo_root"/}" >&2
+  printf '  If this wiki is in OneDrive, iCloud Drive or Dropbox, make sure scripts/ is\n' >&2
+  printf '  downloaded (for example "Always Keep on This Device"), then run setup again.\n' >&2
 }
 
 sync_skill_files() {
@@ -1038,9 +1050,13 @@ install_optional_skills() {
     fi
 
     if [ -z "$skill_display_name" ]; then
-      metadata="$(read_skill_metadata "$metadata_skill_path/SKILL.md")"
+      metadata="$(read_skill_metadata "$metadata_skill_path/SKILL.md" 2>/dev/null || true)"
       skill_display_name="$(printf '%s\n' "$metadata" | sed -n 's/^NAME=//p')"
       skill_description="$(printf '%s\n' "$metadata" | sed -n 's/^DESCRIPTION=//p')"
+      if [ -z "$skill_display_name" ]; then
+        skill_display_name="$skill_name"
+        skill_description="(SKILL.md could not be read; if this wiki is in a cloud-synced folder, the file may not be downloaded yet)"
+      fi
     fi
 
     shown_any=true
@@ -1086,9 +1102,13 @@ install_optional_skills() {
         fi
         destination_path="$target_skills_dir/$skill_name"
         if [ "$any_existing" = true ]; then
-          update_existing_skill "$skill_path" "$destination_path" "$skill_name"
-        else
-          install_new_skill "$skill_path" "$destination_path" "$skill_name"
+          if ! update_existing_skill "$skill_path" "$destination_path" "$skill_name"; then
+            report_unreadable_skill "$skill_name" "$skill_path"
+            continue
+          fi
+        elif ! install_new_skill "$skill_path" "$destination_path" "$skill_name"; then
+          report_unreadable_skill "$skill_name" "$skill_path"
+          continue
         fi
         initialize_optional_skill "$skill_name" "$destination_path" "$domain_file"
         ;;

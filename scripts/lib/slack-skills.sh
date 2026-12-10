@@ -7,8 +7,14 @@ slack_skill_names=(ingest-slack refresh-slack slackdump slackdump-source slackdu
 # webhook secret. Manifests, decisions.jsonl and rules.jsonl stay tracked.
 slack_gitignore_patterns=(".llm-wiki/slack/*/refresh/" ".llm-wiki/slack/send-slack.env")
 
+slack_gitignore_checked=false
+
 ensure_slack_gitignore() {
   local tracked
+  # Setup can reach this more than once (the Slack bundle, then send-slack's
+  # prerequisite check); report tracked files only once per run.
+  [ "$slack_gitignore_checked" = true ] && return 0
+  slack_gitignore_checked=true
   ensure_gitignore_patterns "LLM Wiki Slack: regenerable refresh logs and the webhook secret" \
     "${slack_gitignore_patterns[@]}"
 
@@ -32,19 +38,35 @@ ensure_slack_gitignore() {
 # a nested copy goes stale while schedules or notes may still run it.
 remove_nested_slack_copies() {
   local target_root="$1" child nested
+  local -a outdated=() orphaned=()
   for child in "${slack_skill_names[@]:1}"; do
     nested="$target_root/ingest-slack/$child"
     [ -d "$nested" ] || continue
-    printf 'Found an outdated copy of %s inside ingest-slack: %s\n' "$child" "$nested"
-    printf '  Setup no longer updates it. The current copy is %s\n' "$target_root/$child"
-    if [ -f "$target_root/$child/SKILL.md" ] && yes_no_prompt "Remove the outdated nested copy of $child?"; then
-      rm -rf -- "$nested"
-      printf 'Removed %s\n' "$nested"
-      printf '  Point any schedule or note that ran it at %s instead.\n' "$target_root/$child"
+    if [ -f "$target_root/$child/SKILL.md" ]; then
+      outdated+=("$child")
     else
-      printf '  Kept it. Anything that runs it still gets the old version.\n'
+      orphaned+=("$child")
     fi
   done
+  [ "${#outdated[@]}" -gt 0 ] || [ "${#orphaned[@]}" -gt 0 ] || return 0
+
+  printf 'Found outdated copies of Slack skills inside %s/ingest-slack/:\n' "${target_root#"$repo_root"/}"
+  for child in "${outdated[@]}"; do
+    printf '  %s (the current copy is %s/%s)\n' "$child" "${target_root#"$repo_root"/}" "$child"
+  done
+  for child in "${orphaned[@]}"; do
+    printf '  %s (kept: no current copy is installed)\n' "$child"
+  done
+  [ "${#outdated[@]}" -gt 0 ] || return 0
+  printf '  Setup no longer updates these nested copies.\n'
+  if yes_no_prompt "Remove the ${#outdated[@]} outdated nested copies?"; then
+    for child in "${outdated[@]}"; do
+      rm -rf -- "$target_root/ingest-slack/$child"
+    done
+    printf 'Removed them. Point any schedule or note that ran one at the current copy.\n'
+  else
+    printf '  Kept them. Anything that runs them still gets the old version.\n'
+  fi
 }
 
 install_slack_archive_skills() {

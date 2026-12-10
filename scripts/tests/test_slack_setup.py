@@ -92,34 +92,58 @@ class SlackSetupTest(unittest.TestCase):
                 self.assertEqual(config.read_text(), "preserve archive settings\n")
                 self.assertEqual(gitignore.read_text().count(".llm-wiki/slack/*/refresh/"), 1)
 
-    def test_outdated_nested_copies_are_offered_for_removal(self):
+    def run_removal(self, target, answers):
+        script = (
+            'yes_no_prompt() { local r; printf "%s (y/N): " "$1"; read -r r; [ "$r" = y ]; }\n'
+            f'source "{SCRIPTS}/lib/slack-skills.sh"\n'
+            'remove_nested_slack_copies "$1"\n'
+        )
+        result = subprocess.run(
+            ["bash", "-c", script, "bash", str(target)],
+            input=answers, text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_outdated_nested_copies_are_removed_with_one_prompt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp)
+            for name in ARCHIVE:
+                if name == "slackdump-source":
+                    continue  # no current copy: its nested copy must be kept
+                (target / name).mkdir()
+                (target / name / "SKILL.md").write_text(name)
+            for child in ("refresh-slack", "slackdump", "slackdump-source"):
+                (target / "ingest-slack" / child).mkdir(parents=True)
+
+            output = self.run_removal(target, "y\n")
+
+            self.assertEqual(output.count("(y/N)"), 1)
+            self.assertIn("Remove the 2 outdated nested copies?", output)
+            self.assertIn("slackdump-source (kept: no current copy is installed)", output)
+            self.assertFalse((target / "ingest-slack" / "refresh-slack").exists())
+            self.assertFalse((target / "ingest-slack" / "slackdump").exists())
+            self.assertTrue((target / "ingest-slack" / "slackdump-source").exists())
+            self.assertTrue((target / "refresh-slack" / "SKILL.md").is_file())
+
+    def test_declining_keeps_every_nested_copy(self):
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp)
             for name in ARCHIVE:
                 (target / name).mkdir()
                 (target / name / "SKILL.md").write_text(name)
-            nested = target / "ingest-slack" / "refresh-slack"
-            nested.mkdir()
-            (nested / "refresh_slack.sh").write_text("old version")
-            kept = target / "ingest-slack" / "slackdump"
-            kept.mkdir()
+            (target / "ingest-slack" / "refresh-slack").mkdir()
 
-            script = (
-                'yes_no_prompt() { local r; read -r r; [ "$r" = y ]; }\n'
-                f'source "{SCRIPTS}/lib/slack-skills.sh"\n'
-                'remove_nested_slack_copies "$1"\n'
-            )
-            result = subprocess.run(
-                ["bash", "-c", script, "bash", str(target)],
-                input="y\nn\n", text=True, capture_output=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertFalse(nested.exists())
-            self.assertTrue(kept.exists())
-            self.assertTrue((target / "refresh-slack" / "SKILL.md").is_file())
-            self.assertIn("Removed", result.stdout)
-            self.assertIn("Kept it", result.stdout)
+            output = self.run_removal(target, "n\n")
 
+            self.assertIn("Kept them", output)
+            self.assertTrue((target / "ingest-slack" / "refresh-slack").exists())
+
+    def test_no_nested_copies_prints_nothing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp)
+            (target / "ingest-slack").mkdir()
+            self.assertEqual(self.run_removal(target, ""), "")
 
 if __name__ == "__main__":
     unittest.main()
