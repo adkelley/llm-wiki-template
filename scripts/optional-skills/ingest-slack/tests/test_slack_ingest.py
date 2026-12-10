@@ -1121,38 +1121,37 @@ class SlackIngestTests(unittest.TestCase):
         self.assertIn("C1", rendered)
         self.assertNotIn("C2", rendered)
 
+    def test_record_parser_requires_all_arguments(self) -> None:
+        parser = slack_ingest.build_parser()
 
-def test_record_parser_requires_all_arguments(self) -> None:
-    parser = slack_ingest.build_parser()
-
-    with self.assertRaises(SystemExit):
-        parser.parse_args(["record"])
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["record"])
 
 
-def test_record_parser_accepts_all_required_arguments(self) -> None:
-    parser = slack_ingest.build_parser()
+    def test_record_parser_accepts_all_required_arguments(self) -> None:
+        parser = slack_ingest.build_parser()
 
-    args = parser.parse_args(
-        [
-            "record",
-            "--database",
-            "raw/Slack/archive/slackdump.sqlite",
-            "--channel-id",
-            "C123",
-            "--message-ts",
-            "1767225600.000100",
-            "--source-path",
-            "wiki/sources/slack-C123-1767225600.000100.md",
-        ]
-    )
+        args = parser.parse_args(
+            [
+                "record",
+                "--database",
+                "raw/Slack/archive/slackdump.sqlite",
+                "--channel-id",
+                "C123",
+                "--message-ts",
+                "1767225600.000100",
+                "--source-path",
+                "wiki/sources/slack-C123-1767225600.000100.md",
+            ]
+        )
 
-    self.assertEqual(args.command, "record")
-    self.assertEqual(args.channel_id, "C123")
-    self.assertEqual(args.message_ts, "1767225600.000100")
-    self.assertEqual(
-        args.source_path,
-        Path("wiki/sources/slack-C123-1767225600.000100.md"),
-    )
+        self.assertEqual(args.command, "record")
+        self.assertEqual(args.channel_id, "C123")
+        self.assertEqual(args.message_ts, "1767225600.000100")
+        self.assertEqual(
+            args.source_path,
+            Path("wiki/sources/slack-C123-1767225600.000100.md"),
+        )
 
 
 class SlackDecisionTests(SlackIngestTests):

@@ -92,6 +92,34 @@ class SlackSetupTest(unittest.TestCase):
                 self.assertEqual(config.read_text(), "preserve archive settings\n")
                 self.assertEqual(gitignore.read_text().count(".llm-wiki/slack/*/refresh/"), 1)
 
+    def test_outdated_nested_copies_are_offered_for_removal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp)
+            for name in ARCHIVE:
+                (target / name).mkdir()
+                (target / name / "SKILL.md").write_text(name)
+            nested = target / "ingest-slack" / "refresh-slack"
+            nested.mkdir()
+            (nested / "refresh_slack.sh").write_text("old version")
+            kept = target / "ingest-slack" / "slackdump"
+            kept.mkdir()
+
+            script = (
+                'yes_no_prompt() { local r; read -r r; [ "$r" = y ]; }\n'
+                f'source "{SCRIPTS}/lib/slack-skills.sh"\n'
+                'remove_nested_slack_copies "$1"\n'
+            )
+            result = subprocess.run(
+                ["bash", "-c", script, "bash", str(target)],
+                input="y\nn\n", text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(nested.exists())
+            self.assertTrue(kept.exists())
+            self.assertTrue((target / "refresh-slack" / "SKILL.md").is_file())
+            self.assertIn("Removed", result.stdout)
+            self.assertIn("Kept it", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

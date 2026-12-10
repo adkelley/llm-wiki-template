@@ -334,6 +334,28 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(written[0]["archive_path"], db.resolve().as_posix())
         self.assertNotIn("message_ts", written[0])
 
+    def test_discover_database_picks_the_configured_channels_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_archive(root, "other", "C9", "x", self.POST_TS)
+            db = self.make_archive(root, "project", "C1", "x", self.POST_TS)
+            ingest = slack_send.load_ingest_module()
+            config = {"SLACK_CHANNEL_ID": "C1"}
+            found = slack_send.discover_database(ingest, root / "raw", None, config)
+            self.assertEqual(found.resolve(), db.resolve())
+            explicit = root / "raw" / "Slack" / "other" / "slackdump.sqlite"
+            self.assertEqual(
+                slack_send.discover_database(ingest, root / "raw", explicit, config),
+                explicit,
+            )
+            with self.assertRaisesRegex(slack_send.SendSlackError, "None of the 2"):
+                slack_send.discover_database(
+                    ingest, root / "raw", None, {"SLACK_CHANNEL_ID": "C5"}
+                )
+            self.make_archive(root, "project-copy", "C1", "x", self.POST_TS)
+            with self.assertRaisesRegex(slack_send.SendSlackError, "--database"):
+                slack_send.discover_database(ingest, root / "raw", None, config)
+
     def test_reconcile_does_not_require_confirm(self):
         args = slack_send.build_parser().parse_args(["reconcile"])
         self.assertEqual(args.window_seconds, slack_send.RECONCILE_WINDOW_SECONDS)

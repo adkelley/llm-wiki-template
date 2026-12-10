@@ -42,7 +42,9 @@ bot. The
 workflow will:
 
 1. refresh and deduplicate the Slackdump archive;
-2. locate and validate the Slackdump SQLite archive;
+2. locate and validate the Slackdump SQLite archive: the one given with
+   `--database`, the only archive under `raw/Slack/`, or, when there are
+   several, the one holding the configured channel;
 3. confirm that it represents the configured channel;
 4. resolve `SLACK_BOT_NAME` to exactly one Slack user and find canonical
    messages containing a real mention targeting that user, such as Slack's

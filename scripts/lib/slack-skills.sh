@@ -27,6 +27,26 @@ ensure_slack_gitignore() {
   fi
 }
 
+# Older installers copied refresh-slack and the slackdump skills into the
+# installed ingest-slack folder as well. Updates now exclude those folders, so
+# a nested copy goes stale while schedules or notes may still run it.
+remove_nested_slack_copies() {
+  local target_root="$1" child nested
+  for child in "${slack_skill_names[@]:1}"; do
+    nested="$target_root/ingest-slack/$child"
+    [ -d "$nested" ] || continue
+    printf 'Found an outdated copy of %s inside ingest-slack: %s\n' "$child" "$nested"
+    printf '  Setup no longer updates it. The current copy is %s\n' "$target_root/$child"
+    if [ -f "$target_root/$child/SKILL.md" ] && yes_no_prompt "Remove the outdated nested copy of $child?"; then
+      rm -rf -- "$nested"
+      printf 'Removed %s\n' "$nested"
+      printf '  Point any schedule or note that ran it at %s instead.\n' "$target_root/$child"
+    else
+      printf '  Kept it. Anything that runs it still gets the old version.\n'
+    fi
+  done
+}
+
 install_slack_archive_skills() {
   local source_root="$1" target_root="$2" mode="$3"
   local name source target
@@ -38,7 +58,11 @@ install_slack_archive_skills() {
   done
 
   if [ "$mode" = prerequisite ]; then
-    if [ "${#missing[@]}" -eq 0 ]; then ensure_slack_gitignore; return 0; fi
+    if [ "${#missing[@]}" -eq 0 ]; then
+      remove_nested_slack_copies "$target_root"
+      ensure_slack_gitignore
+      return 0
+    fi
     printf 'Missing Slack archive skills: %s\n' "${missing[*]}"
     yes_no_prompt "Install the missing Slack archive skills and continue with send-slack?" || return 1
   fi
@@ -63,5 +87,6 @@ install_slack_archive_skills() {
     mkdir -p "$target" && rsync "${options[@]}" "$source/" "$target/" && [ -f "$target/SKILL.md" ] || return 1
     printf 'Installed Slack archive skill: %s\n' "$name"
   done
+  remove_nested_slack_copies "$target_root"
   ensure_slack_gitignore
 }

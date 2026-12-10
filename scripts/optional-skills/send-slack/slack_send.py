@@ -81,11 +81,42 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, str]:
     return values
 
 
-def discover_database(ingest, raw_dir: Path, explicit: Path | None) -> Path:
-    paths = [explicit] if explicit else ingest.find_slackdump_databases(raw_dir)
-    if len(paths) != 1:
-        raise SendSlackError("Expected exactly one Slackdump SQLite database")
-    return paths[0]
+def archives_for_channel(ingest, databases: list[Path], config: dict[str, str]) -> list[Path]:
+    """Return the archives whose channel is the configured one."""
+    matching = []
+    for candidate in databases:
+        try:
+            validate_channel(ingest, candidate, config)
+        except (SendSlackError, RuntimeError, sqlite3.Error):
+            continue  # another channel's archive, or not a Slackdump database
+        matching.append(candidate)
+    return matching
+
+
+def discover_database(
+    ingest, raw_dir: Path, explicit: Path | None, config: dict[str, str]
+) -> Path:
+    """Pick the archive to use: --database, the only archive, or the only one
+    holding the configured channel when raw/Slack/ has several."""
+    if explicit:
+        return explicit
+    paths = ingest.find_slackdump_databases(raw_dir)
+    if len(paths) == 1:
+        return paths[0]
+    if not paths:
+        raise SendSlackError("No Slackdump SQLite database found under the raw directory")
+    matching = archives_for_channel(ingest, paths, config)
+    if len(matching) == 1:
+        return matching[0]
+    if not matching:
+        raise SendSlackError(
+            f"None of the {len(paths)} Slackdump archives holds the configured channel "
+            f"{config['SLACK_CHANNEL_ID']}"
+        )
+    raise SendSlackError(
+        f"{len(matching)} Slackdump archives hold the configured channel; "
+        "choose one with --database"
+    )
 
 
 def validate_channel(ingest, database: Path, config: dict[str, str]):
@@ -460,13 +491,7 @@ def main(argv=None) -> int:
                 [args.database] if args.database
                 else ingest.find_slackdump_databases(args.raw_dir)
             )
-            matching = []
-            for candidate in databases:
-                try:
-                    validate_channel(ingest, candidate, config)
-                except (SendSlackError, RuntimeError, sqlite3.Error):
-                    continue  # another channel's archive, or not a Slackdump database
-                matching.append(candidate)
+            matching = archives_for_channel(ingest, databases, config)
             if not matching:
                 raise SendSlackError("No Slackdump archive holds the configured channel")
             result = reconcile_command(
@@ -475,7 +500,7 @@ def main(argv=None) -> int:
             )
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
-        database = discover_database(ingest, args.raw_dir, args.database)
+        database = discover_database(ingest, args.raw_dir, args.database, config)
         validated = validate_channel(ingest, database, config)
         channel, _, aliases = validated
         if args.command in {"candidates", "send"}:
