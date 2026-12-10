@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -23,10 +25,22 @@ assert SPEC.loader is not None, "Failed to load scan_notes module"
 
 scan_notes = importlib.util.module_from_spec(SPEC)
 sys.modules["scan_notes"] = scan_notes
+
+# The fixtures are dated May 2026 and the scan window is relative to "now", so
+# tests that depend on the window run against this fixed clock instead of today.
+FIXED_NOW = datetime(2026, 5, 13, 12, 0, tzinfo=UTC)
 SPEC.loader.exec_module(scan_notes)
 
 
 class ScanNotesTest(unittest.TestCase):
+    def fixed_clock(self):
+        """Run the CLI's scan against FIXED_NOW instead of today's date."""
+        return mock.patch.object(
+            scan_notes,
+            "scan_candidates_from_notes",
+            partial(scan_notes.scan_candidates_from_notes, now=FIXED_NOW),
+        )
+
     def write_config(self, skill_dir: Path) -> None:
         (skill_dir / "config.toml").write_text(
             "\n".join(
@@ -921,6 +935,7 @@ class ScanNotesTest(unittest.TestCase):
             scan_window_days=7,
             last_scan="2026-05-11T10:00:00Z",
             filters=filters,
+            now=FIXED_NOW,
         )
 
         self.assertTrue(result.ok)
@@ -1153,7 +1168,8 @@ class ScanNotesTest(unittest.TestCase):
                 )
             ]
 
-            with mock.patch.object(scan_notes, "load_notes", return_value=notes):
+            with mock.patch.object(scan_notes, "load_notes", return_value=notes), \
+                    self.fixed_clock():
                 with redirect_stdout(stdout):
                     code = scan_notes.main(["scan", "--skill-dir", str(skill_dir)])
 
@@ -1230,7 +1246,8 @@ class ScanNotesTest(unittest.TestCase):
                 )
             ]
 
-            with mock.patch.object(scan_notes, "load_notes", return_value=notes):
+            with mock.patch.object(scan_notes, "load_notes", return_value=notes), \
+                    self.fixed_clock():
                 with redirect_stdout(stdout):
                     code = scan_notes.main(
                         ["decisions-template", "--skill-dir", str(skill_dir)]
