@@ -156,7 +156,8 @@ The generated `.claude/settings.local.json` config stores Claude Code auto-memor
 
 - the repository should already be initialized as a Git repository
 - existing files are preserved where possible
-- existing optional skills can be updated by replacing only `SKILL.md`
+- setup can update installed optional skills; it keeps each skill's config and
+  state files
 - after setup, review and customize `CLAUDE.md`
 - be sure to set the `Domain` section in `CLAUDE.md`
 
@@ -181,13 +182,62 @@ This setup script can:
 
 - the repository should already be initialized as a Git repository
 - existing files are preserved where possible
-- existing optional skills can be updated by replacing only `SKILL.md`
+- setup can update installed optional skills; it keeps each skill's config and
+  state files
 - after setup, review and customize `AGENT.md`
 - be sure to set the `Domain` section in `AGENT.md`
 
 For more details, see `scripts/codex/README.md`.
 
 ## Upgrading an existing wiki
+
+Your wiki keeps its own copy of `scripts/`, and setup installs skills and agent
+instructions from that copy. Upgrading is two steps: bring `scripts/` up to the
+new release, then run setup again. Check the
+[release notes](https://github.com/adkelley/llm-wiki-template/releases) first
+for anything the release asks you to do.
+
+1. Commit or back up your wiki, so every change below shows up in `git diff`.
+
+2. Get the release you are upgrading to (replace `0.7.1` with its tag):
+
+   ```bash
+   git clone --depth 1 --branch 0.7.1 \
+     https://github.com/adkelley/llm-wiki-template /tmp/llm-wiki-template
+   ```
+
+   Use a fresh clone rather than `git pull`: the template's history has been
+   rewritten, so an older clone cannot pull it.
+
+3. Preview the copy into your wiki's `scripts/`, from the wiki's root:
+
+   ```bash
+   rsync -a --dry-run --itemize-changes \
+     --exclude 'config.toml' --exclude 'state.jsonl' \
+     --exclude 'processed.txt' --exclude 'last_scan.txt' \
+     --exclude '__pycache__/' --exclude '*.pyc' \
+     /tmp/llm-wiki-template/scripts/ scripts/
+   ```
+
+   Every file listed will be overwritten. If one of them is a script you
+   changed yourself, save your change before going on. Then run the same
+   command without `--dry-run`. It keeps files you added and never touches
+   `raw/` or `wiki/`.
+
+4. Run setup again: `scripts/claude/setup.sh` or `scripts/codex/setup.sh`.
+   - It updates `CLAUDE.md` or `AGENT.md`. If you edited that file, it asks
+     first and saves a backup.
+   - It offers to update each installed skill, keeping the skill's config and
+     state files.
+   - It offers any new skills.
+   - It adds new `.gitignore` lines. If it warns that a file which should not
+     be committed is already tracked, run the command it prints.
+
+5. Run any new schema migrations, described below.
+
+6. Review `git status` and `git diff`, then commit the upgrade.
+
+### Schema migrations
 
 Setup may update the generated agent instructions, but it does not rewrite
 existing wiki pages. Existing wikis should run schema migrations in numerical
