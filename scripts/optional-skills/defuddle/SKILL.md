@@ -105,6 +105,39 @@ The JSON result contains cleaned Markdown in `content` plus metadata such as
 Do not scrape authenticated, private, paywalled, or access-controlled content
 without the user's authorization. Do not bypass access controls.
 
+## Step 2a - Check for a Truncated Article
+
+A paywall, gift link, or login wall can hand Defuddle only the opening
+paragraphs. The parse still succeeds (exit code 0) and the result looks like a
+complete article. Gift links in particular often unlock the article only in a
+browser. Before writing anything, treat the capture as **likely truncated**
+when any of these hold:
+
+- `wordCount` is under about 250 and the page is a news or magazine article
+  (a news domain, a byline and publish date, or an article-style URL)
+- the content ends abruptly: mid-sentence, on a teaser line, or on text such
+  as "Subscribe to continue", "Sign in to read", or "This article is for
+  subscribers"
+- the `description` or title promises more than the body delivers
+
+If it looks truncated:
+
+1. Report it: the word count, the last sentence captured, and why it looks
+   cut off.
+2. Do not write to `raw/` unless the user says to keep the partial capture.
+   If they do, add `capture_note: "likely truncated (paywall or login)"` to
+   the frontmatter.
+3. Offer the alternatives:
+   - capture the page in the user's own browser, where their subscription or
+     gift link works (for example a browser-automation tool such as Claude in
+     Chrome, or the browser's reader view saved as HTML and passed to
+     `defuddle parse` as a local file)
+   - have the user paste the full article text, saved with the same
+     frontmatter and `capture_tool: manual paste`
+
+A short page that is complete (a brief announcement, a changelog entry) is
+fine: say the count is low and continue.
+
 ## Step 3 - Write the Raw Source
 
 Create `raw/articles/` if needed. Build a lowercase ASCII slug from the title,
@@ -182,6 +215,9 @@ Use these current Defuddle CLI options when requested:
   file from partial output.
 - **Empty content:** stop and report that Defuddle found no usable primary
   content.
+- **Truncated content (paywall, gift link, login wall):** the parse succeeds
+  but returns only the opening. Follow Step 2a: report it, write nothing
+  without the user's go-ahead, and offer a browser capture or pasted text.
 - **Poor extraction:** retry with `--debug`; do not silently substitute raw
   page HTML.
 - **Existing destination:** never overwrite it.
