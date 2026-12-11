@@ -21,24 +21,41 @@ unavailable and skipped.
 
 ## Local state
 
-Setup creates `.llm-wiki/ingest-sweep/` and adds it to `.gitignore`:
+Setup creates `.llm-wiki/ingest-sweep/` and ignores everything in it except
+`rules.toml`:
 
+```gitignore
+.llm-wiki/ingest-sweep/*
+!.llm-wiki/ingest-sweep/rules.toml
+```
+
+(Ignoring the folder itself, `.llm-wiki/ingest-sweep/`, would hide
+`rules.toml` too, because Git cannot re-include a file inside an ignored
+folder.)
+
+- `rules.toml`: this wiki's noise senders, subjects, globs and other
+  projects. Committed, so the rules travel with the wiki.
 - `ledger.jsonl`: every action the sweep took, used for rundowns.
 - `pending.jsonl`: questions waiting for you.
 - `sweep.lock`: present while a pass is running.
 - `watch.json`: what the watcher last reported.
+- `watch.pid`: present while a watcher runs, so only one runs per wiki.
 
-These files can name personal mail and are never committed.
+All but `rules.toml` can name personal mail and are never committed.
 
 ## Configuration
 
 Optional. Copy `config.example.toml` to `config.toml` in the installed skill
-folder. Two settings let the sweep act without asking:
+folder for settings on this machine. Rule lists go in `rules.toml` (above).
+The agent adds a rule on its own only for an exact sender already recorded
+as noise at least twice, and names every rule it adds in the sweep report.
+Two settings let the sweep act without asking:
 
 - `[mail] auto_move = true` files ingested mail into ingest-mail's
   `project_folder`.
 - `[slack] auto_reply = true` posts answers to Slack messages addressed to
-  the bot, through `send-slack`.
+  the bot, through `send-slack`. For unattended posts, also accept the
+  `send-slack` permission rule setup offers.
 
 You can also grant either one for the session when you start the watcher
 ("sweep every 10 minutes, and file ingested mail").
@@ -54,11 +71,15 @@ You can also grant either one for the session when you start the watcher
   something new wakes the agent for a full pass.
 
 Quiet checks print nothing, so they cost no tokens. Mail matching your
-`noise_senders`, `noise_subjects` or `other_projects` doesn't wake it.
+`noise_senders`, `noise_subjects` or `other_projects` doesn't wake it. It
+finds Slack archives at any depth under `raw/Slack/`, and reports an error
+if that folder holds files but no archive.
 
 - It ends with the session, and Claude Code restarts it about twice an hour
-  (Monitor's 30-minute limit). Each restart is one short notice. The full
-  check still runs on its own schedule across restarts.
+  (Monitor's 30-minute limit). Each restart is one short agent turn (about
+  48 a day, overnight included), so stop the watcher when you don't need
+  it. The full check still runs on its own schedule across restarts.
+- Only one watcher runs per wiki; a second one exits straight away.
 - Watcher refreshes keep successful Slack refresh logs for 1 day.
 - It never runs while a sweep is running.
 - Agents without a background monitor, such as Codex, run single passes.

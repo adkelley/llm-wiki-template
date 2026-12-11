@@ -245,6 +245,145 @@ class IngestWatchTest(unittest.TestCase):
         self.assertNotIn("raw=", out)
         self.assertEqual(self.watch("--only", "raw", "--full"), "")
 
+    def test_only_candidate_messages_count_as_new_slack(self):
+        self.add_slack([])
+        messages = [
+            {"channel_id": "C1", "message_ts": "1.0", "state": "ingested"},
+            {"channel_id": "C1", "message_ts": "2.0", "state": "skipped"},
+            {"channel_id": "C1", "message_ts": "3.0", "state": "candidate"},
+            {"channel_id": "C1", "message_ts": "4.0"},  # older output: no state
+        ]
+        (self.skills / "ingest-slack" / "threads.json").write_text(json.dumps(
+            {"archives": [{"thread_groups": [{"messages": messages}]}]}))
+        self.assertIn("new slack=2 - run /ingest-sweep only slack", self.watch())
+
+    # --- nested Slack archives ---------------------------------------------
+    def test_nested_slack_archive_is_found_and_recorded(self):
+        self.add_slack(["1.0"])
+        flat = self.wiki / "raw" / "Slack" / "export_1"
+        nested = self.wiki / "raw" / "Slack" / "channel" / "slackdump_20260101_000000"
+        nested.parent.mkdir(parents=True)
+        flat.rename(nested)
+        out = self.watch()
+        self.assertIn("new slack=1", out)
+        calls = (self.skills / "refresh-slack" / "calls").read_text().split()
+        self.assertEqual(calls, ["raw/Slack/channel/slackdump_20260101_000000"])
+        state = json.loads((self.state / "watch.json").read_text())
+        self.assertEqual(state["slack"]["archives"],
+                         ["raw/Slack/channel/slackdump_20260101_000000"])
+
+    def test_symlinked_slack_folder_is_followed(self):
+        self.add_slack(["1.0"])
+        outside = Path(self.temp.name) / "slack-elsewhere"
+        (self.wiki / "raw" / "Slack").rename(outside)
+        (self.wiki / "raw" / "Slack").symlink_to(outside, target_is_directory=True)
+        self.assertIn("new slack=1", self.watch())
+        calls = (self.skills / "refresh-slack" / "calls").read_text().split()
+        self.assertEqual(calls, ["raw/Slack/export_1"])
+
+    def test_slack_files_without_an_archive_are_an_error(self):
+        self.add_slack([])
+        archive = self.wiki / "raw" / "Slack" / "export_1"
+        (archive / "slackdump.sqlite").unlink()
+        (archive / "notes.txt").write_text("not an archive")
+        out = self.watch()
+        self.assertIn("ERRORS: slack: no slackdump.sqlite found under raw/Slack", out)
+        self.assertEqual(self.watch(), "")  # reported once
+
+    def test_an_empty_slack_folder_is_quiet(self):
+        self.add_slack([])
+        shutil.rmtree(self.wiki / "raw" / "Slack")
+        (self.wiki / "raw" / "Slack").mkdir()
+        self.assertEqual(self.watch(), "")
+
+    # --- rules.toml --------------------------------------------------------
+    def write_rules(self, text):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "rules.toml").write_text(textwrap.dedent(text))
+
+    def test_rules_toml_lists_merge_with_config(self):
+        self.write_config('''
+            [mail]
+            noise_senders = ["*@news.example.com"]
+        ''')
+        self.write_rules('''
+            [mail]
+            noise_senders = ["daily@digest.example.org"]
+            noise_subjects = ["Weekly digest*"]
+            other_projects = ["Other Project"]
+            [raw]
+            noise_globs = ["**/*.bak"]
+        ''')
+        self.add_mail([
+            envelope("1", "updates@news.example.com", "Big sale"),
+            envelope("2", "daily@digest.example.org", "Today"),
+            envelope("3", "someone@example.com", "Weekly digest #4"),
+            envelope("4", "someone@example.com", "Re: Other Project budget"),
+        ])
+        (self.wiki / "raw" / "old.bak").write_text("backup")
+        self.assertEqual(self.watch(), "")
+        self.add_mail([envelope("5", "client@example.com", "Signed contract")])
+        out = self.watch("--full")
+        self.assertIn("raw=0 mail=1", out)
+
+    def test_rules_toml_alone_is_enough(self):
+        self.write_rules('[mail]\nnoise_senders = ["*@news.example.com"]\n')
+        self.add_mail([envelope("1", "updates@news.example.com", "Big sale")])
+        self.assertEqual(self.watch(), "")
+
+    def test_settings_in_rules_toml_are_ignored_and_reported(self):
+        self.write_rules('disabled = ["raw"]\n[slack]\nauto_reply = true\n')
+        (self.wiki / "raw" / "a.md").write_text("a")
+        out = self.watch()
+        self.assertIn("new raw=1", out)
+        self.assertIn("rules.toml: ignored disabled, slack.auto_reply", out)
+
+    def test_unreadable_rules_toml_is_reported(self):
+        self.write_rules("[mail\n")
+        self.assertIn("rules.toml unreadable", self.watch())
+
+    # --- single instance ---------------------------------------------------
+    def start_watcher(self):
+        process = subprocess.Popen(
+            [sys.executable, str(self.sweep / "ingest_watch.py"),
+             "--wiki", str(self.wiki), "--interval", "60m"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        pid_file = self.state / "watch.pid"
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if pid_file.is_file() and pid_file.read_text().strip() == str(process.pid):
+                return process
+            time.sleep(0.05)
+        self.fail("watcher did not write watch.pid")
+
+    def test_a_second_watcher_refuses_to_start(self):
+        first = self.start_watcher()
+        result = subprocess.run(
+            [sys.executable, str(self.sweep / "ingest_watch.py"), "--wiki", str(self.wiki)],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"watcher already running (pid {first.pid})", result.stdout)
+        first.terminate()
+        first.wait(timeout=30)
+        self.assertFalse((self.state / "watch.pid").exists())
+
+    def test_a_stale_pid_file_is_replaced(self):
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        self.state.mkdir(parents=True)
+        (self.state / "watch.pid").write_text(f"{dead.pid}\n")
+        watcher = self.start_watcher()
+        watcher.terminate()
+        watcher.wait(timeout=30)
+        self.assertFalse((self.state / "watch.pid").exists())
+
+    def test_once_does_not_take_the_pid_file(self):
+        self.watch()
+        self.assertFalse((self.state / "watch.pid").exists())
+
     def test_missing_wiki_is_reported_and_exits(self):
         result = subprocess.run(
             [sys.executable, str(self.sweep / "ingest_watch.py"), "--once",

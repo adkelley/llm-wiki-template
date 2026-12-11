@@ -58,17 +58,23 @@ messages into one page.
 
 | Path | What it is | In Git? |
 |---|---|---|
-| `{skill_dir}/config.toml` | Optional settings. Copy from `config.example.toml`. | no (skill folder) |
+| `{skill_dir}/config.toml` | Optional machine settings. Copy from `config.example.toml`. | no (skill folder) |
+| `.llm-wiki/ingest-sweep/rules.toml` | This wiki's rule lists (noise senders, subjects, globs, other projects) | **yes** (committed) |
 | `.llm-wiki/ingest-sweep/ledger.jsonl` | Append-only record of every sweep action | no (gitignored) |
 | `.llm-wiki/ingest-sweep/pending.jsonl` | Questions waiting for the user | no (gitignored) |
 | `.llm-wiki/ingest-sweep/sweep.lock` | Present while a sweep runs | no (gitignored) |
 | `.llm-wiki/ingest-sweep/watch.json` | What the watcher last reported, so a restart does not repeat it | no (gitignored) |
+| `.llm-wiki/ingest-sweep/watch.pid` | Present while a watcher runs; keeps it to one per wiki | no (gitignored) |
 | `{skill_dir}/ingest_watch.py` | The background watcher for recurring sweeps | installed with the skill |
 
 `{skill_dir}` is where this skill is installed (`.claude/skills/ingest-sweep`
 or `skills/ingest-sweep`). `{skills_root}` below is its parent folder. Setup
-creates `.llm-wiki/ingest-sweep/` and adds it to `.gitignore`. The ledger and
-pending files are local working state: they may name personal mail and must
+creates `.llm-wiki/ingest-sweep/` and ignores everything in it except
+`rules.toml` (`.llm-wiki/ingest-sweep/*` plus
+`!.llm-wiki/ingest-sweep/rules.toml` in `.gitignore`; an ignore line for the
+folder itself, `.llm-wiki/ingest-sweep/`, would hide `rules.toml` too). The
+rules are per wiki, so they travel with it to other machines and
+colleagues. The ledger and pending files are local working state: they may name personal mail and must
 not be committed. They are shared by every agent working on this wiki, so a
 Codex session and a Claude session see the same ledger and lock.
 
@@ -99,14 +105,17 @@ watcher, `{skill_dir}/ingest_watch.py`, runs the cheap checks itself on two
 schedules:
 
 - **Slack, every 2 minutes** (`[slack] check_interval`), whatever the user's
-  cycle: `refresh_slack.sh` and `slack_ingest.py threads` for each archive.
-  A new message, whether or not it mentions the bot, prints
+  cycle: `refresh_slack.sh` and `slack_ingest.py threads` for every
+  `slackdump.sqlite` under `raw/Slack/`, at any depth (for example
+  `raw/Slack/<channel>/<export>/`), following a symlinked `raw/Slack`. If
+  `raw/Slack/` holds files but no archive, it prints an `ERRORS:` line. A new
+  message, whether or not it mentions the bot, prints
   `new slack=N - run /ingest-sweep only slack`.
 - **Everything else, at the user's cycle** (`--interval`): raw/ with
   `ingest_guard.py audit`, keeping `new` files outside `raw/Slack/` and
   `raw/assets/`, minus `[raw] noise_globs`; and mail with an ingest-mail
   `scan` (headers only), minus `[mail] noise_senders`, `noise_subjects` and
-  `other_projects` from this skill's `config.toml`. A change prints
+  `other_projects` from `config.toml` and `rules.toml`. A change prints
   `new raw=N mail=N - run /ingest-sweep`.
 
 It checks only channels that are installed and not in `disabled`. Apple
@@ -115,13 +124,16 @@ watcher prints a line only when something new appears or a check starts
 failing, and nothing otherwise, so quiet checks cost no tokens. It skips its
 checks while `sweep.lock` is under 30 minutes old. It keeps what it has
 announced and the time of the last full check in
-`.llm-wiki/ingest-sweep/watch.json`, so a restarted watcher does not repeat
+`.llm-wiki/ingest-sweep/watch.json`, with the Slack archives it checks
+(`slack.archives`), so a restarted watcher does not repeat
 itself and runs the full check when it is due, not straight away and not
 never. That is what makes cycles of 30 minutes or more work across Monitor's
 30-minute restarts. An item that waits on the user is announced once; the
 pending questions carry it from there. Refreshes started by the watcher keep
 successful refresh logs for 1 day instead of 7, because a 2-minute check
-writes one log per archive per check.
+writes one log per archive per check. Only one watcher runs per wiki: it
+holds `watch.pid`, and a second one prints `watcher already running (pid N)`
+and exits. A stale `watch.pid` (its process gone) is replaced.
 
 **In Claude Code**, start it with the Monitor tool, from the wiki root:
 
@@ -141,16 +153,24 @@ Then:
      Replies are answered from the wiki as it stands after the last full
      pass.
    - `... - run /ingest-sweep`: a full pass over every channel, Slack last.
+   - `watcher already running (pid N)`: another watcher already covers this
+     wiki. Do not start one; tell the user the pid if it is not your own.
+
+   The monitor stays armed after a line. Never restart it after an event;
+   restart only on expiry.
 2. **On the monitor's expiry notice**, start the watcher again with the same
    command, unless the user stopped it. Monitor ends every watch after at
-   most 30 minutes, so this happens about twice an hour. It costs one short
-   notice each time; do not run a sweep for it.
+   most 30 minutes, so this happens about twice an hour. Do not run a sweep
+   for it, and say nothing, or one word ("re-armed"). Give a short status
+   (last pass, open questions) only every few hours or when asked.
 3. **`/ingest-sweep stop`**: stop the monitor (TaskStop with its task ID) and
    do not restart it. Confirm that it stopped.
 
 When starting it, tell the user that Slack is checked every 2 minutes and
 the other channels every `<interval>`, that the watcher ends with the
-session, and how to stop it.
+session, and how to stop it. Also say that each 30-minute restart costs one
+short agent turn (about 48 a day, overnight included), so `/ingest-sweep
+stop` is worth using when the watcher is not needed.
 
 **Agents without a background monitor** (for example Codex): run one pass
 and say that recurring sweeps need a background watcher this agent does not
@@ -171,7 +191,8 @@ check.
    the end of every path, including failures.
 2. **Rules.** Read `CLAUDE.md` or `AGENT.md` (Domain, Ingest Workflow, Git
    Procedure) and any memory notes about ingest: senders, folders, document
-   series, other projects, noise.
+   series, other projects, noise. Read `{skill_dir}/config.toml` and
+   `.llm-wiki/ingest-sweep/rules.toml`, merging their rule lists.
 3. **Pending questions.** Read `pending.jsonl`. An entry without
    `answered_at` is open. Do not ask it again (see "Pending questions").
 4. **Discover channels.** A channel runs only when its skill is installed
@@ -182,6 +203,12 @@ check.
    `disabled` in config removes a channel. Config never adds a channel whose
    skill is missing.
 
+   A config that still holds template placeholders (`your-username`,
+   `Your Name`, `example.com` paths) means setup was never finished. Report
+   `unavailable: not configured (template placeholder)` rather than "folder
+   missing", and suggest the one-line fix: add the channel to `disabled` in
+   `config.toml` (for example `disabled = ["voice"]`), or run setup for it.
+
    | Order | Channel | Skill | Usable when |
    |---|---|---|---|
    | 1 | raw | `scan-raw` | `python3 scripts/wiki/ingest_guard.py audit` runs |
@@ -189,7 +216,7 @@ check.
    | 3 | apple-notes | `ingest-apple-notes` | `config.toml` exists and `scan_notes.py preflight` passes |
    | 4 | voice | `ingest-voice` (template folder `ingest-just-record`) | `config.md` names a recordings folder that exists |
    | 5 | otter | `ingest-otter-transcript` | `[otter] poll = true` in config and `OTTER_API_KEY` is set |
-   | last | slack | `ingest-slack` + `refresh-slack` (+ `send-slack` for replies) | archives exist under `raw/Slack/` and the refresh succeeds |
+   | last | slack | `ingest-slack` + `refresh-slack` (+ `send-slack` for replies) | a `slackdump.sqlite` exists under `raw/Slack/` (any depth) and the refresh succeeds |
 
    **Slack always runs last.** It is where people ask the bot questions, so
    it must see a wiki that already holds this pass's new files and mail.
@@ -206,10 +233,17 @@ check.
 
 1. Run `python3 scripts/wiki/ingest_guard.py audit`. Keep the `new` files,
    and drop `raw/Slack/` (handled in Step 5), `raw/assets/`, and files
-   already in an open pending question.
+   already in an open pending question (unless it is a failed capture that
+   has since been re-saved; see below).
 2. Route each file, following `scan-raw` and the wiki's Ingest Workflow:
    - **Noise** (matches `[raw] noise_globs`, is empty, or the guard reports a
      byte-identical duplicate): `ingest_guard.py skip <path> --reason "<why>"`.
+   - **Likely failed capture** (under about 200 bytes and holding only a
+     title line, such as a saved article with no body): neither ingest nor
+     skip it. Report it once, as a pending question ("raw/Articles/x.md
+     looks like a failed capture: re-save it, or skip?"). When a later pass
+     finds the file re-saved with a body, answer that question as
+     `re-saved` and route the file normally.
    - **Moved file** (same hash as an ingested record, new path): repoint the
      existing source page and the pages citing the old path. Do not create a
      new page.
@@ -230,7 +264,10 @@ Use `{skills_root}/ingest-mail/scan_mail.py` with `--skill-dir
    question. Add one for any that lacks it (for example, one recorded before
    this skill was installed).
 2. Run `scan --include-messages --limit {scan_limit}`. If there are no
-   candidates, go to the next channel.
+   candidates, go to the next channel. Judge each candidate from
+   `message.headers`, `message.body_text` (decoded and trimmed; see
+   `body_truncated`) and `message.attachments`. Do not add
+   `--include-raw`; the triage never needs the raw source.
 3. Run `decisions-template` and set each row:
    - **yes:** in scope, meaning the message carries a durable claim,
      decision, document, counterparty interaction or instruction about the
@@ -279,7 +316,9 @@ In a full pass, Slack runs last, so questions are answered from a wiki that
 already holds this pass's sources. A Slack-only pass from the watcher runs
 this step alone.
 
-For each archive under `raw/Slack/`:
+For each archive under `raw/Slack/`, meaning each folder holding a
+`slackdump.sqlite`, at any depth (for example
+`raw/Slack/<channel>/slackdump_20260101_120000/`):
 
 1. Run `refresh_slack.sh <archive>` from the installed `refresh-slack`
    skill (`{skills_root}/refresh-slack/`). If an older copy also sits inside
@@ -290,7 +329,11 @@ For each archive under `raw/Slack/`:
    - On any other failure, report it and skip the archive. A failed refresh
      is never "nothing new".
    - If `latest.json` shows a successful refresh within the last few minutes,
-     you may reuse it instead of refreshing again.
+     you may reuse it instead of refreshing again. Never assume the watcher
+     refreshed: first read `completed_at` in
+     `.llm-wiki/slack/<archive folder name>/refresh/latest.json`. If it is
+     older than a few minutes, refresh, and report the stale timestamp when
+     a watcher is running.
 2. Run `slack_ingest.py inspect --database <archive>/slackdump.sqlite`.
    If it fails (not a Slackdump database, missing tables, unreadable file),
    report it and skip the archive. Its output names the archive's channel;
@@ -313,7 +356,27 @@ For each archive under `raw/Slack/`:
    `slack_send.py` call, so replies always go against the archive that was
    just refreshed. Run this step only for the archive of send-slack's
    configured channel; for other archives, skip it. For each unanswered
-   message to the bot:
+   message to the bot, first decide what it needs:
+   - **A skill request** ("@bot /today", "@bot today"): it asks the bot to run
+     a skill whose output is for the channel (`/today`, or any skill whose
+     `SKILL.md` says it posts top-level). Run that skill and post its output
+     the way that skill says, as a top-level post that records the request:
+     `slack_send.py post --top-level --answers <message_ts> --label "<skill>
+     for <asker>, request ts <message_ts>" --message '<text>' --confirm`
+     (`--answers` works only with `--top-level`). `--answers` marks the request
+     answered, so `candidates` stops listing it. Posting needs the same
+     authorization as a reply (below); without it, the output becomes a
+     pending question with the exact draft. Never answer a skill request in
+     its thread.
+   - **A question**: a thread reply, as below.
+   - **Nothing to answer** (a setup or test message, a thank-you, a statement,
+     a reply that answers the bot's own question and was already ingested):
+     `slack_send.py dismiss --database <archive>/slackdump.sqlite
+     --message-ts <ts> --reason "<why>"`, and a `dismissed` ledger entry.
+     `candidates` stops listing it. Dismissing needs no authorization; it
+     posts nothing.
+
+   For a question:
    - Answer from the wiki only, including what this pass ingested. Give facts
      that change over time with their source and as-of date ("As of the
      January 14 status page…").
@@ -338,6 +401,9 @@ For each archive under `raw/Slack/`:
      approve it.
    - A question in any other channel is never answered. Add a pending
      question instead.
+   - When the user asks for a reply in a thread that is not a candidate (for
+     example a message that does not mention the bot), use `slack_send.py
+     post --message-ts <ts>`. It marks nothing answered.
 
 ## Deciding vs. asking
 
@@ -356,10 +422,22 @@ precedent too. Queue a question only when nothing points either way, or when
 the action is irreversible and outside the standing authorization.
 
 When the user answers, save the answer as a rule so the same kind of item is
-not asked again: a config entry (`noise_senders`, `noise_globs`,
-`other_projects`), an `ingest_guard.py ignore-path`, a Slack skip rule, or a
-memory note. Early in a project, with little memory, expect more questions.
-That is correct, and the number should fall as rules build up.
+not asked again: an entry in `.llm-wiki/ingest-sweep/rules.toml`
+(`noise_senders`, `noise_subjects`, `noise_globs`, `other_projects`), an
+`ingest_guard.py ignore-path`, a Slack skip rule, or a memory note. Early in
+a project, with little memory, expect more questions. That is correct, and
+the number should fall as rules build up.
+
+**Rules the agent adds on its own.** The agent may add a rule without being
+asked only for an exact sender address already recorded as noise at least
+twice (`daily@newsletter.example.com`, never `*@newsletter.example.com`).
+Any broader pattern (a domain, a wildcard subject, a glob, another project)
+becomes a pending question. Every rule added, by the user's answer or on the
+agent's own, goes in `rules.toml` with a comment naming its origin
+(`# added by sweep 2026-01-15: recorded as noise 3 times`), is logged as
+its own `rule_added` ledger entry, and is named in that sweep's report
+("Added noise rule: daily@newsletter.example.com"). Never write rule lists
+to `config.toml`; it is not committed.
 
 **Mixed content.** A file or message with real information among noise is
 ingested. Its source page covers the useful part, and the noise is left out
@@ -383,7 +461,11 @@ Only an item that is noise throughout is recorded as noise.
   for an `id` is its current state.
 - Apply the answer through the owning skill (ingest, guard `skip` or
   `ignore-path`, mail `finalize` with the new decision, Slack `skip`, an
-  approved reply, a combine). Then record it in the ledger as
+  approved reply, a combine). After combining Slack pages, run
+  `slack_ingest.py repoint --database <archive>/slackdump.sqlite
+  --message-ts <ts> --source-path wiki/sources/<new page>.md [--channel-id
+  <id>]` for each combined message, so its record points at the surviving
+  page. Then record it in the ledger as
   `answered_question`.
 - **Expiry.** A question unanswered for `expire_questions_after_days`
   (default 14; `0` never expires) is closed as do-not-ingest through the
@@ -408,6 +490,7 @@ action, when it happens:
 ```
 
 Actions: `ingested`, `repointed`, `superseded`, `moved`, `replied`, `noise`,
+`dismissed` (a Slack mention that needs no reply), `rule_added`,
 `queued_question`, `answered_question`, `expired`, `channel_unavailable`,
 `error`.
 
@@ -446,10 +529,12 @@ rebuilt, and that noise shows as counts only.
    page, `python3 scripts/wiki/check_page_names.py`. Fix only unambiguous
    issues; report the rest. Never rename a page during a sweep; a shared name
    becomes a pending question.
-2. Commit only when a wiki page or tracked ingest state changed. A pass with
+2. Commit only when a wiki page, tracked ingest state or `rules.toml`
+   changed. A pass with
    nothing new makes no commit and no `wiki/log.md` entry. Follow the wiki's
    Git Procedure: one commit per pass, with a message naming each ingested
-   item. Never stage `.llm-wiki/ingest-sweep/`.
+   item. Stage `.llm-wiki/ingest-sweep/rules.toml` when this pass added a
+   rule; never stage anything else in `.llm-wiki/ingest-sweep/`.
 3. If recall is configured, run its index update once.
 4. Remove `sweep.lock`.
 
@@ -467,6 +552,7 @@ Otherwise, at most one line per item, in sweep order:
     Mail: ingested 1 (Draft project plan); 8 noise; moved 1 to Project
     Slack: ingested 1, B. Member: will review the plan this afternoon
     Replies: answered B. Member in thread 1700000000.000100 ("is the plan logged?")
+    Added noise rule: daily@newsletter.example.com (recorded as noise 3 times)
     Questions for you (new):
       1. Mail "Re: Q4 numbers" from x@example.com: ingest, ignore, or ignore sender?
 
@@ -480,24 +566,19 @@ HH:MM". `/today` builds its "Ingested since last briefing" block from `wiki/log.
 and the ledger, and lists the open questions from `pending.jsonl` in its
 terminal briefing. Open questions never go into the Slack version.
 
-## Optional config (`{skill_dir}/config.toml`)
+## Optional config and rules
 
 Every key is optional. Discovery decides what runs; config only narrows or
-tunes it. See `config.example.toml`.
+tunes it. Settings for this machine go in `{skill_dir}/config.toml` (see
+`config.example.toml`):
 
 ```toml
 disabled = []                    # channels to skip, e.g. ["apple-notes"]
 expire_questions_after_days = 14 # 0 keeps open questions forever
 
-[raw]
-noise_globs = ["**/~$*", "**/.DS_Store", "**/*.tmp"]
-
 [mail]
 scan_limit = 25
 auto_move = false                # move ingested mail to project_folder without asking
-noise_senders = []               # e.g. ["*@newsletter.example.com"]
-noise_subjects = []              # e.g. ["Meeting Summary for *"]
-other_projects = []              # names that mark mail for a different project
 
 [otter]
 poll = false
@@ -506,6 +587,29 @@ poll = false
 auto_reply = false               # post answers to bot mentions without asking
 check_interval = "2m"            # how often the watcher checks Slack
 ```
+
+`auto_reply = true` lets the sweep decide to post, but Claude Code may still
+ask for permission on each `slack_send.py` call. For unattended replies,
+accept the project permission rule for `send-slack` that setup offers; the
+skill's own preview and `--confirm` stay the safeguard.
+
+This wiki's rule lists go in `.llm-wiki/ingest-sweep/rules.toml`, which is
+committed, so they survive a reinstall and reach other machines and
+colleagues. Create it when the first rule is saved:
+
+```toml
+[raw]
+noise_globs = ["**/~$*", "**/.DS_Store", "**/*.tmp"]
+
+[mail]
+noise_senders = []               # exact addresses; patterns only with the user's answer
+noise_subjects = []              # e.g. ["Meeting Summary for *"]
+other_projects = []              # names that mark mail for a different project
+```
+
+The watcher and the sweep read both files and merge the lists. Lists left
+in an older `config.toml` still apply; move them to `rules.toml` when
+convenient. Any other key in `rules.toml` is ignored and reported.
 
 ## Safety rules
 

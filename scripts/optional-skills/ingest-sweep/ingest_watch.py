@@ -9,8 +9,8 @@ so they cost no model tokens.
 
 Two schedules (only for channels that are installed and not disabled):
 - Slack, every [slack] check_interval (default 2 minutes): refresh-slack
-  refresh_slack.sh, then slack_ingest.py threads, for each archive under
-  raw/Slack/. A new message prints
+  refresh_slack.sh, then slack_ingest.py threads, for every slackdump.sqlite
+  under raw/Slack/ at any depth. A new message prints
   "new slack=N - run /ingest-sweep only slack".
 - Full check, every --interval (the user's cycle): ingest_guard.py audit for
   raw/ and an ingest-mail scan (headers only, minus [mail] noise_senders,
@@ -24,15 +24,23 @@ State lives in .llm-wiki/ingest-sweep/watch.json (gitignored): what was
 already announced, and when the last full check ran, so a restarted watcher
 neither repeats itself nor runs the full check early or never. While a sweep
 holds .llm-wiki/ingest-sweep/sweep.lock (under 30 minutes old), nothing runs.
+Only one watcher runs per wiki: it holds .llm-wiki/ingest-sweep/watch.pid, and
+a second one exits with "watcher already running (pid N)".
+
+Rule lists ([raw] noise_globs, [mail] noise_senders, noise_subjects,
+other_projects) are read from the skill's config.toml and from the wiki's
+committed .llm-wiki/ingest-sweep/rules.toml, and merged.
 """
 from __future__ import annotations
 
 import argparse
+import atexit
 import fnmatch
 import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -54,6 +62,14 @@ DEFAULT_SLACK_INTERVAL = 120
 # A 2-minute Slack refresh writes a log per archive per check. Keep the logs of
 # successful watcher refreshes for 1 day instead of 7 unless the user set it.
 WATCHER_LOG_RETENTION_DAYS = "1"
+# Per-wiki rule lists, committed with the wiki. Merged with the same lists in
+# the skill's config.toml, which holds machine settings.
+RULES_PATH = Path(".llm-wiki") / "ingest-sweep" / "rules.toml"
+RULE_KEYS = {
+    "raw": ("noise_globs",),
+    "mail": ("noise_senders", "noise_subjects", "other_projects"),
+}
+PID_FILE = "watch.pid"
 
 
 def emit(line: str) -> None:
@@ -79,17 +95,41 @@ def parse_interval(text: str) -> int:
     return seconds
 
 
-def load_config() -> tuple[dict, str | None]:
-    path = SKILL_DIR / "config.toml"
+def read_toml(path: Path, label: str) -> tuple[dict, str | None]:
     if not path.is_file():
         return {}, None
     if tomllib is None:
-        return {}, "config.toml ignored (needs Python 3.11+)"
+        return {}, f"{label} ignored (needs Python 3.11+)"
     try:
         with path.open("rb") as handle:
             return tomllib.load(handle), None
     except (OSError, tomllib.TOMLDecodeError) as exc:
-        return {}, f"config.toml unreadable ({exc})"
+        return {}, f"{label} unreadable ({exc})"
+
+
+def load_config(wiki: Path) -> tuple[dict, list[str]]:
+    """Machine settings from {skill_dir}/config.toml, plus the wiki's committed
+    rule lists from .llm-wiki/ingest-sweep/rules.toml. Rule lists from both
+    files are merged; any other key in rules.toml is ignored and reported."""
+    config, config_note = read_toml(SKILL_DIR / "config.toml", "config.toml")
+    rules, rules_note = read_toml(wiki / RULES_PATH, "rules.toml")
+    notes = [note for note in (config_note, rules_note) if note]
+    ignored = []
+    for section, value in rules.items():
+        keys = value if isinstance(value, dict) else {None: value}
+        for key, items in keys.items():
+            name = f"{section}.{key}" if key else section
+            if key not in RULE_KEYS.get(section, ()) or not isinstance(items, list):
+                ignored.append(name)
+                continue
+            merged = config.setdefault(section, {}).get(key) or []
+            if not isinstance(merged, list):
+                merged = []
+            config[section][key] = merged + [i for i in items if i not in merged]
+    if ignored:
+        notes.append("rules.toml: ignored " + ", ".join(ignored)
+                     + " (only rule lists belong there; settings go in config.toml)")
+    return config, notes
 
 
 def run_json(args: list[str], cwd: Path) -> tuple[object | None, str | None]:
@@ -167,11 +207,31 @@ def check_mail(wiki: Path, config: dict) -> tuple[list[str], list[str]]:
     return items, []
 
 
-def check_slack(wiki: Path) -> tuple[list[str], list[str], list[str]]:
+def find_slack_archives(wiki: Path) -> tuple[list[Path], bool]:
+    """Every slackdump.sqlite under raw/Slack/, at any depth, as refresh_slack.sh
+    finds them (`find -H`: a symlinked raw/Slack is followed, links inside it
+    are not). Also says whether raw/Slack/ holds any file at all."""
+    root = wiki / "raw" / "Slack"
+    databases, has_files = [], False
+    for folder, dirs, files in os.walk(root):
+        dirs.sort()
+        has_files = has_files or any(name != ".DS_Store" for name in files)
+        if "slackdump.sqlite" in files:
+            databases.append(Path(folder) / "slackdump.sqlite")
+            dirs[:] = []  # an archive's own folders hold no other archive
+    return databases, has_files
+
+
+def check_slack(wiki: Path) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Returns the pending items, errors, notes and the archives checked."""
     refresh = SKILLS_ROOT / "refresh-slack" / "refresh_slack.sh"
     ingest = SKILLS_ROOT / "ingest-slack" / "slack_ingest.py"
     items, errors, notes = [], [], []
-    for database in sorted((wiki / "raw" / "Slack").glob("*/slackdump.sqlite")):
+    databases, has_files = find_slack_archives(wiki)
+    archives = [str(db.parent.relative_to(wiki)) for db in databases]
+    if not databases and has_files:
+        errors.append("slack: no slackdump.sqlite found under raw/Slack")
+    for database in databases:
         archive = database.parent
         name = archive.name
         if refresh.is_file():
@@ -203,10 +263,14 @@ def check_slack(wiki: Path) -> tuple[list[str], list[str], list[str]]:
         for json_archive in data.get("archives", []):
             for group in json_archive.get("thread_groups", []):
                 for message in group.get("messages", []):
+                    # A reopened thread also lists its ingested and skipped
+                    # messages; only candidates are new.
+                    if message.get("state", "candidate") != "candidate":
+                        continue
                     items.append(
                         f"slack:{message.get('channel_id')}:{message.get('message_ts')}"
                     )
-    return items, errors, notes
+    return items, errors, notes, archives
 
 
 def enabled_channels(config: dict) -> list[str]:
@@ -265,7 +329,7 @@ def slack_tick(wiki: Path, state: dict) -> None:
     """Check Slack and announce messages not announced before."""
     previous = state.get("slack", {})
     announced = set(previous.get("announced", []))
-    items, errors, notes = check_slack(wiki)
+    items, errors, notes, archives = check_slack(wiki)
     pending = set(items)
     new = sorted(pending - announced)
     error_signature = signature_of([], errors)
@@ -276,6 +340,7 @@ def slack_tick(wiki: Path, state: dict) -> None:
         "announced": sorted(pending | (announced if errors else set())),
         "error_signature": error_signature,
         "checked_at": now_iso(),
+        "archives": archives,
     }
     if not (new or errors_changed):
         return
@@ -327,13 +392,13 @@ def tick(wiki: Path, state_dir: Path, interval: int, only: list[str] | None,
     """Run the Slack check, and the full check when it is due.
 
     Returns the number of seconds until the next tick."""
-    config, config_note = load_config()
+    config, config_notes = load_config(wiki)
     slack_interval, interval_note = slack_interval_from(config)
     channels = [c for c in enabled_channels(config) if not only or c in only]
     slack_on = "slack" in channels
     full_channels = [c for c in channels if c in FULL_CHANNELS]
 
-    alerts = [note for note in (config_note, interval_note) if note]
+    alerts = config_notes + ([interval_note] if interval_note else [])
     age = sweep_lock_age(state_dir)
     if age is not None:
         if age < STALE_LOCK_SECONDS:
@@ -356,6 +421,58 @@ def tick(wiki: Path, state_dir: Path, interval: int, only: list[str] | None,
     return max(60, int(interval - (time.time() - last)))
 
 
+def pid_alive(pid: int) -> bool:
+    """True if pid is a running process that looks like this watcher."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    try:  # after a reboot the pid may belong to another program
+        command = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                                 capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return not command.strip() or "ingest_watch" in command
+
+
+def claim_pid_file(state_dir: Path) -> int | None:
+    """Write watch.pid for this process. Returns the pid of a live watcher
+    already holding it instead, if there is one. A stale file is replaced."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / PID_FILE
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            try:
+                other = int(path.read_text().strip() or 0)
+            except (OSError, ValueError):
+                other = 0
+            if other != os.getpid() and pid_alive(other):
+                return other
+            path.unlink(missing_ok=True)  # stale: its watcher is gone
+            continue
+        with os.fdopen(fd, "w") as handle:
+            handle.write(f"{os.getpid()}\n")
+        return None
+    return None
+
+
+def release_pid_file(state_dir: Path) -> None:
+    path = state_dir / PID_FILE
+    try:
+        if int(path.read_text().strip()) == os.getpid():
+            path.unlink()
+    except (OSError, ValueError):
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--interval", type=parse_interval, default=600,
@@ -374,6 +491,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     only = [c.strip() for c in args.only.split(",")] if args.only else None
     state_dir = wiki / ".llm-wiki" / "ingest-sweep"
+
+    if not args.once:  # one watcher per wiki; --once is a manual check
+        other = claim_pid_file(state_dir)
+        if other is not None:
+            emit(f"watcher already running (pid {other}); not starting another")
+            return 1
+        atexit.register(release_pid_file, state_dir)
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(signum, lambda *_: sys.exit(0))
 
     while True:
         wait = DEFAULT_SLACK_INTERVAL
