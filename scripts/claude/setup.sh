@@ -632,11 +632,95 @@ claude_send_slack_rules=(
   "Bash(python3 .claude/skills/send-slack/slack_send.py post *)"
 )
 
-print_claude_send_slack_rules() {
-  printf '  {"permissions": {"allow": [\n'
-  printf '    "%s",\n' "${claude_send_slack_rules[0]}"
-  printf '    "%s"\n' "${claude_send_slack_rules[1]}"
+# The Google Drive connector tools ingest-google-drive must never call.
+claude_google_drive_deny_rules=(
+  "mcp__claude_ai_Google_Drive__trash_file"
+  "mcp__claude_ai_Google_Drive__share_file"
+  "mcp__claude_ai_Google_Drive__copy_file"
+  "mcp__claude_ai_Google_Drive__create_file"
+  "mcp__claude_ai_Google_Drive__request_access"
+)
+
+# print_claude_permission_rules LIST RULE...
+# LIST is "allow" or "deny". Prints a JSON snippet to merge by hand.
+print_claude_permission_rules() {
+  local list="$1" i
+  shift
+  printf '  {"permissions": {"%s": [\n' "$list"
+  for ((i = 1; i <= $#; i++)); do
+    if [ "$i" -lt "$#" ]; then
+      printf '    "%s",\n' "${!i}"
+    else
+      printf '    "%s"\n' "${!i}"
+    fi
+  done
   printf '  ]}}\n'
+}
+
+print_claude_send_slack_rules() {
+  print_claude_permission_rules allow "${claude_send_slack_rules[@]}"
+}
+
+# claude_permission_rules_status LIST RULE...
+# Returns 0 when every RULE is already in permissions.LIST of
+# .claude/settings.json or .claude/settings.local.json, 1 when some are
+# missing, 2 when .claude/settings.json is not valid JSON.
+claude_permission_rules_status() {
+  local status=0
+  python3 - "$repo_root/.claude/settings.json" "$repo_root/.claude/settings.local.json" "$@" <<'PY' || status=$?
+import json, sys
+from pathlib import Path
+key = sys.argv[3]
+found = set()
+for name in sys.argv[1:3]:
+    path = Path(name)
+    if not path.exists():
+        continue
+    try:
+        rules = json.loads(path.read_text(encoding="utf-8"))["permissions"][key]
+        if isinstance(rules, list):
+            found.update(rule for rule in rules if isinstance(rule, str))
+    except (KeyError, TypeError):
+        pass
+    except (OSError, ValueError):
+        if name == sys.argv[1]:
+            raise SystemExit(2)
+raise SystemExit(0 if set(sys.argv[4:]) <= found else 1)
+PY
+  return "$status"
+}
+
+# merge_claude_permission_rules LIST LABEL RULE...
+# Adds the missing RULEs to permissions.LIST in .claude/settings.json,
+# keeping every other key. Prints the outcome; fails, writing nothing, when
+# the file cannot be read or has an unexpected shape.
+merge_claude_permission_rules() {
+  python3 - "$repo_root/.claude/settings.json" "$@" <<'PY'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+key, label, rules = sys.argv[2], sys.argv[3], sys.argv[4:]
+data = {}
+if path.exists():
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        sys.exit(f"Could not read {path}: {error}")
+if not isinstance(data, dict):
+    sys.exit(f"{path}: the top level is not a JSON object")
+permissions = data.setdefault("permissions", {})
+if not isinstance(permissions, dict):
+    sys.exit(f"{path}: \"permissions\" is not a JSON object")
+existing = permissions.setdefault(key, [])
+if not isinstance(existing, list):
+    sys.exit(f"{path}: \"permissions.{key}\" is not a list")
+added = [rule for rule in rules if rule not in existing]
+existing.extend(added)
+path.parent.mkdir(parents=True, exist_ok=True)
+# write_text truncates in place, so an existing file keeps its mode.
+path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+print(f"Added {len(added)} {label} permission rule(s) to .claude/settings.json")
+PY
 }
 
 # Without an allow rule, Claude Code's permission check can block a send the
@@ -645,8 +729,6 @@ print_claude_send_slack_rules() {
 # the safeguard. Offered, never added silently; merged into an existing
 # .claude/settings.json without touching anything else in it.
 offer_claude_send_slack_permission() {
-  local settings_file="$repo_root/.claude/settings.json"
-  local local_file="$repo_root/.claude/settings.local.json"
   local status
 
   if ! command -v python3 >/dev/null 2>&1; then
@@ -656,25 +738,8 @@ offer_claude_send_slack_permission() {
     return 0
   fi
 
-  # 0: both rules present (in either file); 1: some missing; 2: unreadable.
   status=0
-  python3 - "$settings_file" "$local_file" "${claude_send_slack_rules[@]}" <<'PY' || status=$?
-import json, sys
-from pathlib import Path
-found = set()
-for name in sys.argv[1:3]:
-    path = Path(name)
-    if not path.exists():
-        continue
-    try:
-        found.update(json.loads(path.read_text(encoding="utf-8"))["permissions"]["allow"])
-    except (KeyError, TypeError):
-        pass
-    except (OSError, ValueError):
-        if name == sys.argv[1]:
-            raise SystemExit(2)
-raise SystemExit(0 if set(sys.argv[3:]) <= found else 1)
-PY
+  claude_permission_rules_status allow "${claude_send_slack_rules[@]}" || status=$?
   if [ "$status" -eq 0 ]; then
     printf 'Preserved existing send-slack permission rules.\n'
     return 0
@@ -697,36 +762,56 @@ PY
     return 0
   fi
 
-  if ! python3 - "$settings_file" "${claude_send_slack_rules[@]}" <<'PY'
-import json, sys
-from pathlib import Path
-path = Path(sys.argv[1])
-rules = sys.argv[2:]
-data = {}
-if path.exists():
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        sys.exit(f"Could not read {path}: {error}")
-if not isinstance(data, dict):
-    sys.exit(f"{path}: the top level is not a JSON object")
-permissions = data.setdefault("permissions", {})
-if not isinstance(permissions, dict):
-    sys.exit(f"{path}: \"permissions\" is not a JSON object")
-allow = permissions.setdefault("allow", [])
-if not isinstance(allow, list):
-    sys.exit(f"{path}: \"permissions.allow\" is not a list")
-added = [rule for rule in rules if rule not in allow]
-allow.extend(added)
-path.parent.mkdir(parents=True, exist_ok=True)
-# write_text truncates in place, so an existing file keeps its mode.
-path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-print(f"Added {len(added)} send-slack permission rule(s) to .claude/settings.json")
-PY
-  then
+  if ! merge_claude_permission_rules allow send-slack "${claude_send_slack_rules[@]}"; then
     printf 'Skipped the send-slack permission rules; .claude/settings.json was left unchanged.\n'
     printf 'To add them by hand, merge this into .claude/settings.json:\n'
     print_claude_send_slack_rules
+  fi
+  return 0
+}
+
+# A hard guard on top of ingest-google-drive's own rules: deny the Drive
+# tools it must never call (trash, share, copy, create, request access).
+# Offered with a default of yes; merged like the send-slack rules.
+offer_claude_google_drive_deny_rules() {
+  local status
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'Skipped the Google Drive deny rules: python3 is not available to edit .claude/settings.json.\n'
+    printf 'To add them by hand, merge this into .claude/settings.json:\n'
+    print_claude_permission_rules deny "${claude_google_drive_deny_rules[@]}"
+    return 0
+  fi
+
+  status=0
+  claude_permission_rules_status deny "${claude_google_drive_deny_rules[@]}" || status=$?
+  if [ "$status" -eq 0 ]; then
+    printf 'Preserved existing Google Drive deny rules.\n'
+    return 0
+  fi
+  if [ "$status" -ne 1 ]; then
+    printf 'Skipped the Google Drive deny rules: .claude/settings.json is not valid JSON, so setup will not merge into it.\n'
+    printf 'To add them by hand, merge this into its "permissions" section:\n'
+    print_claude_permission_rules deny "${claude_google_drive_deny_rules[@]}"
+    return 0
+  fi
+
+  printf '\ningest-google-drive never trashes, shares, copies or creates Drive files, or\n'
+  printf 'requests access to them. These project deny rules make Claude Code refuse those\n'
+  printf 'Google Drive tools outright:\n'
+  printf '  %s\n' "${claude_google_drive_deny_rules[@]}"
+  printf 'They apply to the whole project, not only to the skill: no task in this wiki can\n'
+  printf 'use those tools. To allow them again, remove the lines from "permissions.deny"\n'
+  printf 'in .claude/settings.json.\n'
+  if ! yes_no_default_yes_prompt "Add these deny rules to .claude/settings.json?"; then
+    printf 'Skipped the Google Drive deny rules.\n'
+    return 0
+  fi
+
+  if ! merge_claude_permission_rules deny "Google Drive deny" "${claude_google_drive_deny_rules[@]}"; then
+    printf 'Skipped the Google Drive deny rules; .claude/settings.json was left unchanged.\n'
+    printf 'To add them by hand, merge this into .claude/settings.json:\n'
+    print_claude_permission_rules deny "${claude_google_drive_deny_rules[@]}"
   fi
   return 0
 }
@@ -790,6 +875,16 @@ initialize_optional_skill() {
     ensure_ingest_sweep_gitignore
     offer_untrack_ignored .llm-wiki/ingest-sweep
     configure_briefings_for_skills "$destination_path" "$domain_file"
+    return 0
+  fi
+
+  if [ "$skill_name" = "ingest-google-drive" ]; then
+    # Cached Drive content stays off Git; config.toml and state.jsonl are
+    # committed.
+    source "$repo_root/scripts/lib/google-drive.sh"
+    initialize_google_drive_state
+    offer_claude_google_drive_deny_rules
+    print_google_drive_connect_note claude
     return 0
   fi
 

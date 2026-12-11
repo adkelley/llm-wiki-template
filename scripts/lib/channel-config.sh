@@ -27,6 +27,14 @@ channel_config_problem() {
         printf '.llm-wiki/slack/send-slack.env has no webhook URL yet'
       fi
       ;;
+    ingest-google-drive)
+      local drive_config="$repo_root/.llm-wiki/google-drive/config.toml"
+      if [ ! -f "$drive_config" ]; then
+        printf 'no tracked Drive files yet (.llm-wiki/google-drive/config.toml); add one with /ingest-google-drive add <link>'
+      elif ! grep -qE '^[[:space:]]*\[\[files\]\]' "$drive_config"; then
+        printf '.llm-wiki/google-drive/config.toml lists no [[files]]; add one with /ingest-google-drive add <link>'
+      fi
+      ;;
   esac
 }
 
@@ -34,7 +42,7 @@ channel_config_problem() {
 report_unconfigured_channels() {
   local target="$1" name problem
   local -a lines=()
-  for name in ingest-mail ingest-apple-notes ingest-just-record ingest-voice send-slack; do
+  for name in ingest-mail ingest-apple-notes ingest-just-record ingest-voice ingest-google-drive send-slack; do
     [ -f "$target/$name/SKILL.md" ] || continue
     problem="$(channel_config_problem "$target/$name" "$name")"
     [ -n "$problem" ] || continue

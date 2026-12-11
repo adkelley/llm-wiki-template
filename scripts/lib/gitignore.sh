@@ -105,3 +105,12 @@ offer_untrack_ignored() {
     printf ' | GIT_LITERAL_PATHSPECS=1 xargs -0 git rm --cached --quiet --\n'
   fi
 }
+
+# ingest-google-drive keeps the last read of each tracked Drive file in
+# .llm-wiki/google-drive/cache/, only to diff the next read. Drive content
+# stays off Git. config.toml (the tracked links) and state.jsonl (what was
+# summarized when) sit beside it and are committed.
+ensure_google_drive_gitignore() {
+  ensure_gitignore_patterns "LLM Wiki ingest-google-drive: cached Drive content (config.toml and state.jsonl are committed)" \
+    ".llm-wiki/google-drive/cache/"
+}

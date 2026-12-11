@@ -40,6 +40,29 @@ For archive layout, Slackdump preparation, command usage, manifest behavior,
 and the division of responsibilities between the utility and the LLM, see the
 [Slack ingestion guide](wiki/slack/README.md).
 
+## Google Drive
+
+When `ingest-google-drive` is installed, setup creates `.llm-wiki/google-drive/`
+and ignores its `cache/` folder, so Drive content stays out of Git;
+`config.toml` (the tracked links) and `state.jsonl` stay committed. It lists
+the skill as not configured until a file is tracked with
+`/ingest-google-drive add <link>`.
+
+The skill reads files only through your agent's Google Drive connector, and
+setup prints how to connect it:
+
+- **Claude Code:** in claude.ai, Settings → Connectors → Google Drive →
+  Connect, signed in with the account that can open the files (on Team or
+  Enterprise plans an Owner adds the connector first). Restart Claude Code and
+  check `/mcp`. Setup also offers, default yes, project deny rules for the
+  Drive tools the skill never uses; see the
+  [Claude Code setup guide](claude/README.md).
+- **Codex:** run `/plugins`, install the Google Drive plugin, authenticate and
+  allow the app, then start a new session and check `/mcp`. API-key sign-in may
+  not offer the plugin; a third-party Drive MCP server added with
+  `codex mcp add` also works. Setup prints how to turn the never-used tools off;
+  see the [Codex setup guide](codex/README.md).
+
 ## Shared Wiki Utilities
 
 Reusable, agent-independent wiki utilities should live under `scripts/wiki/`.
@@ -595,6 +618,10 @@ while preserving local configuration and state files.
 - [`ingest-just-record`](optional-skills/ingest-just-record/) — Provides the
   `ingest-voice` skill for transcribing Just Press Record voice memos; designed
   for macOS and local or API-backed Whisper.
+- [`ingest-google-drive`](optional-skills/ingest-google-drive/) — Track
+  Google Drive files as live sources: keep a wiki summary page per file and
+  update or supersede it when the file changes; requires the agent's Google
+  Drive connector.
 - [`ingest-mail`](optional-skills/ingest-mail/) — Review mail through the
   read-only Himalaya CLI workflow and ingest approved messages.
 - [`ingest-otter-transcript`](optional-skills/ingest-otter-transcript/) — Fetch

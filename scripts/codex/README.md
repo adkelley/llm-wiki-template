@@ -32,6 +32,22 @@ approval. Codex loads project rules only for a trusted project, and rules are
 experimental in Codex. Setup never edits an existing rules file; to check the
 rule, run
 `codex execpolicy check --pretty --rules .codex/rules/send-slack.rules -- python3 skills/send-slack/slack_send.py post --top-level`.
+
+When `ingest-google-drive` is installed, setup ignores
+`.llm-wiki/google-drive/cache/` and prints how to connect Google Drive: run
+`/plugins`, install the Google Drive plugin, authenticate and allow the Google
+Drive app, then start a new session and check `/mcp`. Some plugins are not
+available with API-key sign-in; a third-party Drive MCP server added with
+`codex mcp add` is the alternative. Run the skill in the main session, since
+subagents may not get Drive access.
+
+The skill never trashes, shares, copies or creates Drive files, or requests
+access. To enforce that in Codex too, look up the tool names with `/mcp` and
+list them under `disabled_tools` for the Drive MCP server in
+`~/.codex/config.toml` (or give them a per-tool `approval_mode` that asks first,
+where your Codex version supports it). Setup only prints this; it writes no
+Codex config.
+
 Template hashes are tracked in `.llm-wiki/template-manifest.jsonl` so local
 edits to `AGENT.md` are preserved.
 

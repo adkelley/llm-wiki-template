@@ -98,6 +98,44 @@ class GitignoreLibTest(unittest.TestCase):
         self.assertIn("chmod 644 .gitignore", output)
         self.assertEqual(stat.S_IMODE(gitignore.stat().st_mode), 0o755)
 
+    def drive(self, answers=""):
+        return self.bash(f'source "{LIB}/google-drive.sh"\ninitialize_google_drive_state\n', answers)
+
+    def test_drive_cache_is_ignored_and_config_and_state_are_not(self):
+        self.drive()
+        self.drive()
+        self.assertTrue((self.root / ".llm-wiki/google-drive").is_dir())
+        text = (self.root / ".gitignore").read_text()
+        self.assertEqual(text.count(".llm-wiki/google-drive/cache/\n"), 1)
+        self.assertTrue(is_ignored(self.root, ".llm-wiki/google-drive/cache/abc.txt"))
+        self.assertTrue(is_ignored(self.root, ".llm-wiki/google-drive/cache/abc.json"))
+        self.assertFalse(is_ignored(self.root, ".llm-wiki/google-drive/config.toml"))
+        self.assertFalse(is_ignored(self.root, ".llm-wiki/google-drive/state.jsonl"))
+
+    def test_tracked_drive_cache_is_offered_for_untracking(self):
+        write(self.root, ".llm-wiki/google-drive/cache/abc.txt", "drive text\n")
+        write(self.root, ".llm-wiki/google-drive/state.jsonl", "{}\n")
+        git(self.root, "add", ".llm-wiki")
+        git(self.root, "commit", "-qm", "state")
+        self.drive("y\n")
+        tracked = git(self.root, "ls-files").splitlines()
+        self.assertNotIn(".llm-wiki/google-drive/cache/abc.txt", tracked)
+        self.assertIn(".llm-wiki/google-drive/state.jsonl", tracked)
+
+    def test_drive_without_tracked_files_is_listed_as_not_configured(self):
+        skills = self.root / "skills"
+        write(skills, "ingest-google-drive/SKILL.md", "drive")
+        output = self.bash(f'report_unconfigured_channels "{skills}"')
+        self.assertIn("skills/ingest-google-drive: no tracked Drive files", output)
+        self.assertIn("/ingest-google-drive add <link>", output)
+
+        config = write(self.root, ".llm-wiki/google-drive/config.toml", "# [[files]]\n")
+        output = self.bash(f'report_unconfigured_channels "{skills}"')
+        self.assertIn("lists no [[files]]; add one with /ingest-google-drive add <link>", output)
+
+        config.write_text('[[files]]\nid = "abc"\nname = "Tracker"\n')
+        self.assertEqual(self.bash(f'report_unconfigured_channels "{skills}"'), "")
+
     def test_unconfigured_channels_are_listed(self):
         skills = self.root / "skills"
         for name in ("ingest-just-record", "ingest-apple-notes", "ingest-mail", "ingest-sweep", "today"):
@@ -200,6 +238,99 @@ class SlackSetupGitTest(unittest.TestCase):
             output = self.run_setup(root, "claude", "", "n", "i", "y", "n", "y", "n")
             self.assertIn("Skipped the send-slack permission rules", output)
             self.assertFalse((root / ".claude/settings.json").exists())
+
+
+DRIVE_DENY = [
+    "mcp__claude_ai_Google_Drive__trash_file",
+    "mcp__claude_ai_Google_Drive__share_file",
+    "mcp__claude_ai_Google_Drive__copy_file",
+    "mcp__claude_ai_Google_Drive__create_file",
+    "mcp__claude_ai_Google_Drive__request_access",
+]
+
+
+class GoogleDriveSetupTest(unittest.TestCase):
+    """Run the real setup scripts in a temp wiki with a stub ingest-google-drive skill."""
+
+    def make_wiki(self, temp, agent):
+        root = Path(temp)
+        git(root, "init", "-q")
+        scripts = root / "scripts"
+        for directory in (agent, "wiki", "lib"):
+            shutil.copytree(SCRIPTS / directory, scripts / directory)
+        write(scripts, "optional-skills/ingest-google-drive/SKILL.md",
+              "---\nname: ingest-google-drive\ndescription: Track Google Drive files.\n---\n")
+        write(root, ".gitignore", "node_modules\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "wiki")
+        return root
+
+    def run_setup(self, root, agent, *answers):
+        result = subprocess.run(
+            ["bash", f"scripts/{agent}/setup.sh"], cwd=root, input="\n".join(answers) + "\n",
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        return result.stdout
+
+    def test_claude_deny_rules_merge_into_existing_settings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.make_wiki(temp, "claude")
+            settings = write(root, ".claude/settings.json", json.dumps(
+                {"model": "keep", "permissions": {"allow": ["Bash(ls)"], "deny": ["Bash(rm *)"]}}))
+            # Domain, raw hook, install mode, install skill, deny rules: default yes.
+            output = self.run_setup(root, "claude", "", "n", "i", "y", "")
+            data = json.loads(settings.read_text())
+            self.assertEqual(data["model"], "keep")
+            self.assertEqual(data["permissions"]["allow"], ["Bash(ls)"])
+            self.assertEqual(data["permissions"]["deny"], ["Bash(rm *)"] + DRIVE_DENY)
+            self.assertIn("apply to the whole project", output)
+            self.assertIn('remove the lines from "permissions.deny"', output)
+            self.assertIn("Settings > Connectors > Google Drive > Connect", output)
+            self.assertIn("ingest-google-drive: no tracked Drive files", output)
+            self.assertTrue(is_ignored(root, ".llm-wiki/google-drive/cache/x.txt"))
+            self.assertFalse(is_ignored(root, ".llm-wiki/google-drive/config.toml"))
+
+            # Raw hook, update mode, update skill: no deny prompt the second time.
+            output = self.run_setup(root, "claude", "n", "u", "y")
+            self.assertIn("Preserved existing Google Drive deny rules", output)
+            self.assertNotIn("Add these deny rules", output)
+            self.assertEqual(json.loads(settings.read_text()), data)
+
+    def test_claude_deny_rules_in_local_settings_are_not_offered_again(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.make_wiki(temp, "claude")
+            write(root, ".claude/settings.local.json", json.dumps({"permissions": {"deny": DRIVE_DENY}}))
+            output = self.run_setup(root, "claude", "", "n", "i", "y")
+            self.assertIn("Preserved existing Google Drive deny rules", output)
+            self.assertFalse((root / ".claude/settings.json").exists())
+
+    def test_claude_declined_deny_rules_are_not_written(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.make_wiki(temp, "claude")
+            output = self.run_setup(root, "claude", "", "n", "i", "y", "n")
+            self.assertIn("Skipped the Google Drive deny rules.", output)
+            self.assertFalse((root / ".claude/settings.json").exists())
+
+    def test_claude_invalid_settings_json_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.make_wiki(temp, "claude")
+            settings = write(root, ".claude/settings.json", "{not json")
+            output = self.run_setup(root, "claude", "", "n", "i", "y")
+            self.assertIn("Skipped the Google Drive deny rules: .claude/settings.json is not valid JSON", output)
+            self.assertIn('"mcp__claude_ai_Google_Drive__request_access"', output)
+            self.assertEqual(settings.read_text(), "{not json")
+
+    def test_codex_prints_connect_and_tool_notes_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.make_wiki(temp, "codex")
+            output = self.run_setup(root, "codex", "", "n", "i", "y")
+            self.assertIn("run /plugins, install the Google Drive plugin", output)
+            self.assertIn("codex mcp add", output)
+            self.assertIn("disabled_tools", output)
+            self.assertTrue(is_ignored(root, ".llm-wiki/google-drive/cache/x.txt"))
+            self.assertFalse((root / ".codex").exists())
+            self.assertFalse((root / ".claude").exists())
 
 
 if __name__ == "__main__":

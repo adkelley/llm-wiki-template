@@ -735,6 +735,16 @@ initialize_optional_skill() {
     return 0
   fi
 
+  if [ "$skill_name" = "ingest-google-drive" ]; then
+    # Cached Drive content stays off Git; config.toml and state.jsonl are
+    # committed. Codex config is not written: setup prints the steps.
+    source "$repo_root/scripts/lib/google-drive.sh"
+    initialize_google_drive_state
+    print_google_drive_connect_note codex
+    print_codex_google_drive_tool_note
+    return 0
+  fi
+
   if [ "$skill_name" = "today" ]; then
     configure_briefings_for_skills "$destination_path" "$domain_file"
     return 0

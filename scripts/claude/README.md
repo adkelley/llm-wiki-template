@@ -51,6 +51,34 @@ leaves it alone and prints the rules to add by hand. To keep the rules
 personal rather than shared with everyone who uses the wiki, put them in
 `.claude/settings.local.json` instead.
 
+When `ingest-google-drive` is installed, setup offers, default yes, project
+deny rules in `.claude/settings.json` for the Google Drive tools the skill never
+uses:
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "mcp__claude_ai_Google_Drive__trash_file",
+      "mcp__claude_ai_Google_Drive__share_file",
+      "mcp__claude_ai_Google_Drive__copy_file",
+      "mcp__claude_ai_Google_Drive__create_file",
+      "mcp__claude_ai_Google_Drive__request_access"
+    ]
+  }
+}
+```
+
+Deny rules apply to the whole project, not only to the skill: no task in this
+wiki can trash, share, copy or create Drive files, or request access, while they
+are there. To allow those tools again, delete the lines from `permissions.deny`.
+The rules are merged the same way as the send-slack rules, and setup does not
+ask again once they are in `.claude/settings.json` or
+`.claude/settings.local.json`. Setup also ignores `.llm-wiki/google-drive/cache/`
+and prints how to connect Google Drive: in claude.ai, Settings → Connectors →
+Google Drive → Connect (on Team or Enterprise plans an Owner adds the connector
+first), then restart Claude Code and check that `/mcp` lists Google Drive.
+
 The installer copies optional skills into your active Claude environment. It does not remove them from the source directory.
 Template hashes are tracked in `.llm-wiki/template-manifest.jsonl` so local
 edits to `CLAUDE.md` are preserved.
