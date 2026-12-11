@@ -215,9 +215,11 @@ coherent conversation, ask the user to approve combining them first.
 `source_file` identifies the canonical Markdown representation consumed by the
 wiki.
 
-There is exactly **one** `source_file` per source page.
+A source page for a file under `raw/` has exactly **one** `source_file`.
 Store it as a quoted wikilink into `raw/`, for example:
 `source_file: "[[raw/example.md]]"`. Do not store it as a plain path.
+A live Google Drive source has `source_url` instead (see Live Google Drive
+sources); every source page has one or the other.
 
 #### `renditions`
 
@@ -267,6 +269,48 @@ If you cannot tell whether values changed (for example, a re-save with an
 unknown edit), compare the contents before choosing, and ask the user if the
 comparison is inconclusive. A byte-hash mismatch alone does not mean the
 content changed.
+
+#### Live Google Drive sources
+
+A file that stays on Google Drive and keeps changing there (a shared Doc, a
+tracker Sheet) is not copied into `raw/`. Its source page points at the file
+and is maintained by the `ingest-google-drive` skill. It replaces
+`source_file` with these fields and has no `renditions`:
+
+```yaml
+type: source
+source_id: source:buyer-tracker
+slug: summary-buyer-tracker
+source_type: dataset
+source_url: "https://docs.google.com/spreadsheets/d/<id>/edit"
+drive_file_id: "<id>"
+source_modified: 2026-12-11T17:30:00Z
+date_ingested: 2026-12-11
+status: active
+```
+
+- `drive_file_id` is REQUIRED. It is Drive's own file ID and the stable key:
+  it survives renames, moves and changes of owner, so the page alone is
+  enough to find the file. A person opens `source_url`; an agent reads the
+  file by `drive_file_id` through its Drive connector.
+- `source_modified` is the Drive `modifiedTime` the summary reflects.
+
+When the file changes:
+
+1. **Same document, refined** (new rows, status changes, revised
+   paragraphs) — update the page in place: rewrite the affected summary and
+   `key_claims`, bump `source_modified`, and add a dated line under a
+   `## Revisions` section saying what changed.
+2. **A different document now** (a rewrite, a new version or quarter, mostly
+   replaced text) — supersede: create a new source page and mark the old one
+   as in "New versions of the same file". Both pages keep the same
+   `drive_file_id`; only one of them may be `active`.
+3. **File confirmed gone** (trashed or not found) — set `status: deprecated`
+   with the one-line reason. Lost access or a missing connector is not
+   enough; report it and leave the page as is.
+
+A material change also gets a dated line on each matching entity page. Every
+change gets a `wiki/log.md` entry stamped with the file's `modifiedTime`.
 
 #### Source Types
 
@@ -923,9 +967,14 @@ When I say “lint” or “health check”:
     - orphan pages (no inbound links)
     - duplicate or missing stable IDs
     - invalid or incomplete frontmatter
-    - dead `source_file` and `renditions` links into `raw/` — run
+    - dead `source_file` and `renditions` links into `raw/`, and source
+      pages with no source link — run
       `python3 scripts/wiki/check_source_links.py` and report each page it
-      lists. For `missing_file` (the file was renamed, moved, replaced or
+      lists. For `no_source` (neither `source_file` nor `source_url`), find
+      the source and add the link. For `missing_drive_file_id` (a Drive
+      `source_url` without `drive_file_id`) or `duplicate_active_drive_file`
+      (two active pages for one Drive file), fix the page as Live Google
+      Drive sources says. For `missing_file` (the file was renamed, moved, replaced or
       deleted), look for the same content elsewhere under `raw/`; if you find
       it, repoint the link, and otherwise propose `source_file_missing` (see
       Source Summary Pages). Change a page only when I confirm. For

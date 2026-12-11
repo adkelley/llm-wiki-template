@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report wiki source pages whose raw/ links no longer resolve.
+"""Report wiki source pages whose source links are missing or do not resolve.
 
 Source pages point at their raw material with `source_file` and `renditions`
 frontmatter, stored as quoted wikilinks into raw/. When a raw file is renamed,
@@ -13,6 +13,17 @@ is counted under `known_missing` instead of being reported on every run. If the
 file exists again, the flag is reported as `missing_flag_stale`, so it can be
 removed. The flag covers `source_file` only; a dead rendition is removed from
 `renditions` instead.
+
+A live Google Drive source is not copied into raw/: its page has `source_url`
+(and `drive_file_id`, the stable key) instead of `source_file`. Such a page is
+valid without `source_file`. Three more problems are reported:
+
+- `no_source`: the page has neither `source_file` nor `source_url`.
+- `missing_drive_file_id`: `source_url` points at Google Drive, Docs, Sheets
+  or Slides, but the page has no `drive_file_id`.
+- `duplicate_active_drive_file`: two or more active pages (status `active` or
+  absent) share a `drive_file_id`; each of them is reported. Superseded and
+  deprecated pages do not count.
 
 Exit status is 0 when every link resolves (or is recorded as missing) and 1
 when any problem is found, so it can run from the lint workflow. Output is JSON.
@@ -33,11 +44,19 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlparse
 
 LIST_ITEM = re.compile(r"^\s+-\s+(?P<value>.+?)\s*$")
 SCALAR = re.compile(r"^(?P<key>source_file|renditions):\s*(?P<value>.*?)\s*$")
 MISSING_FLAG = re.compile(r"^source_file_missing:\s*(?P<value>.*?)\s*$")
 QUOTED_ITEM = re.compile(r'"([^"]*)"|\'([^\']*)\'')
+PLAIN_FIELD = re.compile(
+    r"^(?P<key>source_url|drive_file_id|status):\s*(?P<value>.*?)\s*$"
+)
+DRIVE_HOSTS = {
+    "drive.google.com", "docs.google.com", "sheets.google.com",
+    "slides.google.com",
+}
 
 
 def wikilink_target(value: str) -> str | None:
@@ -111,6 +130,30 @@ def missing_flag(frontmatter: list[str]) -> str | None:
     return None
 
 
+def plain_fields(frontmatter: list[str]) -> dict[str, str]:
+    """Return non-empty source_url, drive_file_id and status values.
+
+    An unquoted value loses a trailing ` # comment`, as YAML reads it.
+    """
+    fields: dict[str, str] = {}
+    for line in frontmatter:
+        match = PLAIN_FIELD.match(line)
+        if not match:
+            continue
+        value = match["value"]
+        if value[:1] not in "\"'":
+            value = value.split(" #", 1)[0].strip()
+        value = strip_quotes(value).strip()
+        if value:
+            fields[match["key"]] = value
+    return fields
+
+
+def is_drive_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in DRIVE_HOSTS
+
+
 def resolve(root: Path, target: str) -> bool:
     # Try the literal name first, then cut at each "#" from the right, so a
     # heading anchor works even when the file name itself contains "#":
@@ -127,11 +170,15 @@ def resolve(root: Path, target: str) -> bool:
     return False
 
 
-def check_page(root: Path, page: Path) -> tuple[list[dict], int]:
-    """Return (problems, 1 if the page's source_file is known missing else 0)."""
+def check_page(root: Path, page: Path) -> tuple[list[dict], int, str | None]:
+    """Return (problems, 1 if source_file is known missing else 0, drive key).
+
+    The drive key is the page's `drive_file_id` when the page is active
+    (status `active` or absent), else None.
+    """
     frontmatter = read_frontmatter(page)
     if frontmatter is None:
-        return [], 0
+        return [], 0, None
 
     page_name = str(page.relative_to(root))
     flag = missing_flag(frontmatter)
@@ -177,12 +224,29 @@ def check_page(root: Path, page: Path) -> tuple[list[dict], int]:
             "page": page_name, "field": "source_file_missing", "link": flag,
             "problem": "missing_flag_without_source_file",
         })
-    return problems, known_missing
+
+    fields = plain_fields(frontmatter)
+    source_url = fields.get("source_url")
+    drive_id = fields.get("drive_file_id")
+    listed = any(field == "source_file" for field, _ in link_fields(frontmatter))
+    if not listed and source_url is None:
+        problems.append({
+            "page": page_name, "field": "source_file", "link": "",
+            "problem": "no_source",
+        })
+    if source_url is not None and drive_id is None and is_drive_url(source_url):
+        problems.append({
+            "page": page_name, "field": "source_url", "link": source_url,
+            "problem": "missing_drive_file_id",
+        })
+    active = fields.get("status", "active").lower() == "active"
+    return problems, known_missing, drive_id if active else None
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Report source_file and renditions links that do not resolve."
+        description="Report source_file and renditions links that do not "
+        "resolve, and source pages with no usable source link."
     )
     parser.add_argument(
         "--root", type=Path, default=Path("."), help="wiki root (default: .)"
@@ -204,10 +268,22 @@ def main() -> int:
     pages = sorted(sources.rglob("*.md"))
     problems: list[dict] = []
     known_missing = 0
+    active_drive: dict[str, list[str]] = {}
     for page in pages:
-        page_problems, page_known_missing = check_page(root, page)
+        page_problems, page_known_missing, drive_id = check_page(root, page)
         problems.extend(page_problems)
         known_missing += page_known_missing
+        if drive_id is not None:
+            active_drive.setdefault(drive_id, []).append(
+                str(page.relative_to(root))
+            )
+    for drive_id, names in active_drive.items():
+        if len(names) > 1:
+            problems.extend(
+                {"page": name, "field": "drive_file_id", "link": drive_id,
+                 "problem": "duplicate_active_drive_file"}
+                for name in names
+            )
 
     print(
         json.dumps(

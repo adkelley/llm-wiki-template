@@ -80,7 +80,8 @@ class CheckSourceLinksTests(unittest.TestCase):
     def test_inline_renditions_list(self):
         self.page("a.md", 'renditions: ["[[raw/x.pdf]]", "[[raw/y.pptx]]"]')
         _, out = self.run_check()
-        self.assertEqual(len(out["problems"]), 2)
+        renditions = [p for p in out["problems"] if p["field"] == "renditions"]
+        self.assertEqual(len(renditions), 2)
 
     def test_alias_heading_and_missing_extension_resolve(self):
         self.raw("note.md")
@@ -188,6 +189,69 @@ class CheckSourceLinksTests(unittest.TestCase):
         _, out = self.run_check()
         self.assertEqual(out["problems"][0]["problem"], "missing_file")
         self.assertEqual(out["problems"][0]["link"], "[[raw/Gone [v2].pdf]]")
+
+    def test_drive_source_url_page_passes(self):
+        self.page("a.md", 'source_url: "https://docs.google.com/spreadsheets/d/abc123/edit"\n'
+                          'drive_file_id: "abc123"\n'
+                          "source_modified: 2026-12-11T17:30:00Z\n"
+                          "status: active")
+        self.page("b.md", "source_url: https://example.com/post # a web page")
+        code, out = self.run_check()
+        self.assertEqual(out["problems"], [])
+        self.assertEqual(code, 0)
+
+    def test_page_with_no_source_is_reported(self):
+        self.page("a.md", "type: source\nsource_type: report")
+        self.page("b.md", 'source_url: ""\nstatus: active')
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(p["page"], p["problem"]) for p in out["problems"]],
+            [("wiki/sources/a.md", "no_source"), ("wiki/sources/b.md", "no_source")],
+        )
+
+    def test_plain_source_file_is_not_also_no_source(self):
+        self.page("a.md", "source_file: raw/a.md")
+        _, out = self.run_check()
+        self.assertEqual([p["problem"] for p in out["problems"]], ["not_a_wikilink"])
+
+    def test_drive_url_without_file_id_is_reported(self):
+        url = "https://drive.google.com/file/d/xyz/view"
+        self.page("a.md", f'source_url: "{url}"')
+        self.page("b.md", "source_url: https://docs.google.com/document/d/q/edit")
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out["problems"][0],
+            {"page": "wiki/sources/a.md", "field": "source_url", "link": url,
+             "problem": "missing_drive_file_id"},
+        )
+        self.assertEqual(
+            [p["problem"] for p in out["problems"]],
+            ["missing_drive_file_id", "missing_drive_file_id"],
+        )
+
+    def test_two_active_pages_for_one_drive_file_are_reported(self):
+        url = 'source_url: "https://docs.google.com/document/d/abc/edit"\n'
+        self.page("a.md", url + 'drive_file_id: "abc"\nstatus: active')
+        self.page("b.md", url + "drive_file_id: abc")
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(p["page"], p["field"], p["link"], p["problem"]) for p in out["problems"]],
+            [("wiki/sources/a.md", "drive_file_id", "abc", "duplicate_active_drive_file"),
+             ("wiki/sources/b.md", "drive_file_id", "abc", "duplicate_active_drive_file")],
+        )
+
+    def test_superseded_and_deprecated_drive_pages_do_not_count(self):
+        url = 'source_url: "https://docs.google.com/document/d/abc/edit"\n'
+        self.page("a.md", url + 'drive_file_id: "abc"\nstatus: superseded\n'
+                          'superseded_by:\n  - "[[summary-c]]"')
+        self.page("b.md", url + 'drive_file_id: "abc"\nstatus: deprecated')
+        self.page("c.md", url + 'drive_file_id: "abc"\nstatus: active # current')
+        code, out = self.run_check()
+        self.assertEqual(out["problems"], [])
+        self.assertEqual(code, 0)
 
     def test_page_without_frontmatter_is_skipped(self):
         (self.root / "wiki" / "sources" / "plain.md").write_text("no frontmatter\n")
