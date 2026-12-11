@@ -24,6 +24,10 @@ Codex and Claude setup offer the Slack archive skills together, followed by
 `send-slack`. You can install ingestion alone. If you select the sender with
 archive skills missing, setup lists them and offers to install them first.
 
+At the end of the optional-skill step, setup lists installed ingest skills
+whose config is missing or still holds template placeholders, such as
+`ingest-just-record/config.md` or a missing `ingest-apple-notes/config.toml`.
+
 For archive layout, Slackdump preparation, command usage, manifest behavior,
 and the division of responsibilities between the utility and the LLM, see the
 [Slack ingestion guide](wiki/slack/README.md).

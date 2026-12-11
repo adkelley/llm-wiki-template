@@ -1184,6 +1184,9 @@ install_optional_skills() {
         ;;
     esac
   fi
+
+  source "$repo_root/scripts/lib/channel-config.sh"
+  report_unconfigured_channels "$target_skills_dir"
 }
 
 main() {
