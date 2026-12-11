@@ -4,7 +4,8 @@ description: |
   Scheduled multi-channel ingest for LLM Wiki users. Trigger when the user
   types "/ingest-sweep", asks to "check everything", "sweep for new sources",
   "poll my ingest channels", or asks for a recurring ingest at an interval
-  ("every 10 minutes", "every half hour"). Also trigger for "what did you
+  ("every 10 minutes", "every half hour"), which runs through a background
+  watcher. Also trigger for "what did you
   ingest?" or "give me a rundown" after a sweep. Detects which ingest skills
   are installed and usable in this wiki, then runs one pass over them: source
   channels first (raw/, mail, notes, recordings) and Slack last, so questions
@@ -44,10 +45,9 @@ become pending questions:
   (`[slack] auto_reply`).
 
 Both are off by default. Permission given in a conversation covers only
-sweeps started from that conversation, including a recurring loop running in
-it. A scheduled sweep that starts a new session does not see it, so for
-unattended sweeps that should move mail or post replies, set the option in
-`config.toml`.
+sweeps started from that conversation, including the sweeps its watcher
+starts. A sweep in a new session does not see it, so for sweeps that should
+always move mail or post replies, set the option in `config.toml`.
 
 A sweep never deletes, flags or changes the read state of mail, never
 modifies `raw/` or Slack archives, never posts anywhere except through
@@ -62,6 +62,8 @@ messages into one page.
 | `.llm-wiki/ingest-sweep/ledger.jsonl` | Append-only record of every sweep action | no (gitignored) |
 | `.llm-wiki/ingest-sweep/pending.jsonl` | Questions waiting for the user | no (gitignored) |
 | `.llm-wiki/ingest-sweep/sweep.lock` | Present while a sweep runs | no (gitignored) |
+| `.llm-wiki/ingest-sweep/watch.json` | What the watcher last reported, so a restart does not repeat it | no (gitignored) |
+| `{skill_dir}/ingest_watch.py` | The background watcher for recurring sweeps | installed with the skill |
 
 `{skill_dir}` is where this skill is installed (`.claude/skills/ingest-sweep`
 or `skills/ingest-sweep`). `{skills_root}` below is its parent folder. Setup
@@ -74,20 +76,71 @@ Codex session and a Claude session see the same ledger and lock.
 
 - `/ingest-sweep`: one pass now.
 - `/ingest-sweep every 10m` (or "every 30 minutes", "hourly"): one pass now,
-  then a recurring pass at the interval the user named. Use the agent's own
-  recurring-task feature (in Claude Code, `/loop 10m /ingest-sweep` or a
-  scheduled task). Tell the user how to stop it, and whether it ends with the
-  session. If the agent has no scheduler, say so and run once.
-- If the user gives no interval, run once and offer to schedule. Do not pick
-  an interval yourself.
+  then start the background watcher (see "Recurring sweeps: the watcher").
+  Never use cron, `/loop`, CronCreate or a scheduled task for this: each tick
+  would load this whole skill even when nothing is new.
+- If the user gives no interval, run once and offer to start the watcher. Do
+  not pick an interval yourself.
 - When another skill runs the sweep as one of its steps (for example
   `/today`'s pre-briefing step), run one pass, report briefly, and do not
-  offer to schedule.
-- `/ingest-sweep stop`: stop the recurring pass.
+  offer to start the watcher.
+- `/ingest-sweep stop`: stop the watcher.
 - `/ingest-sweep only mail,raw` or `skip slack`: limit channels for this run
   or schedule.
 - `/ingest-sweep rundown [today|since <time>]`, or "what did you ingest?":
   report from the ledger (see "Rundown"). This does no ingest.
+
+## Recurring sweeps: the watcher
+
+A recurring sweep is a background watcher plus one sweep per change. The
+watcher, `{skill_dir}/ingest_watch.py`, runs the cheap checks itself at the
+interval the user named:
+
+- raw/: `ingest_guard.py audit`, keeping `new` files outside `raw/Slack/`
+  and `raw/assets/`, minus `[raw] noise_globs`;
+- mail: ingest-mail `scan` (headers only), minus `[mail] noise_senders`,
+  `noise_subjects` and `other_projects` from this skill's `config.toml`;
+- Slack: `refresh_slack.sh` and `slack_ingest.py threads` for each archive.
+
+It checks only channels that are installed and not in `disabled`. Apple
+Notes, voice memos and Otter are not polled; the sweep checks them when it
+runs. The watcher prints one line only when the set of pending items or
+errors changes, and nothing otherwise, so quiet checks cost no tokens. It
+skips its checks while `sweep.lock` is under 30 minutes old, and keeps what
+it last reported in `.llm-wiki/ingest-sweep/watch.json`, so a restarted
+watcher does not announce the same items again. An item that waits on the
+user is announced once; the pending questions carry it from there.
+
+**In Claude Code**, start it with the Monitor tool, from the wiki root:
+
+- command: `python3 {skill_dir}/ingest_watch.py --interval <interval>`
+- description: `ingest-sweep watcher`
+- timeout: the maximum, 30 minutes (`timeout_ms: 1800000`)
+
+Then:
+
+1. **On a watcher line** (`ingest-watch HH:MMZ: new raw=… - run
+   /ingest-sweep`), run one sweep pass. The pass holds `sweep.lock`, so the
+   watcher stands aside while it runs. A line with `ERRORS:` is reported to
+   the user like any failed channel; it is never "nothing new".
+2. **On the monitor's expiry notice**, start the watcher again with the same
+   command, unless the user stopped it. Monitor ends every watch after at
+   most 30 minutes, so this happens about twice an hour. It costs one short
+   notice each time; do not run a sweep for it.
+3. **`/ingest-sweep stop`**: stop the monitor (TaskStop with its task ID) and
+   do not restart it. Confirm that it stopped.
+
+Tell the user, when starting it, that the watcher ends with the session and
+how to stop it.
+
+**Agents without a background monitor** (for example Codex): run one pass
+and say that recurring sweeps need a background watcher this agent does not
+have. Offer the agent's own scheduler only if the user asks for it, and say
+that every scheduled pass then costs a full sweep even when nothing is new.
+
+To test the watcher by hand: `python3 {skill_dir}/ingest_watch.py --once`
+prints a line only if something new (or failing) changed since its last
+check.
 
 ## Step 0 - Lock, load and discover
 
