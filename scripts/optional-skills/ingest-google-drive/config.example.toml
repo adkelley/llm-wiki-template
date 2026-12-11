@@ -1,0 +1,42 @@
+# Google Drive files this wiki tracks as live sources.
+#
+# Copy to .llm-wiki/google-drive/config.toml in the wiki root and commit it,
+# so every machine and agent checks the same files. /ingest-google-drive add
+# <link> writes these blocks for you; edit by hand to tune a spreadsheet.
+#
+# One [[files]] block per file:
+#
+#   id       Drive file ID or any Drive/Docs/Sheets/Slides link (required)
+#   name     label used in reports
+#   access   "read" (default) or "read-write". read-write only lets the agent
+#            edit the file's content when you ask and approve the exact
+#            change. Deleting, trashing, sharing, moving, renaming, copying
+#            or creating files is never allowed, whatever this says.
+#
+# Spreadsheets only (all optional):
+#
+#   sheets         sheet (tab) names to compare; all sheets when omitted
+#   header_row     row holding the column titles; default 1
+#   key_columns    columns that identify a row (first one found is used)
+#   label_columns  columns that name a row in reports; also the row key when
+#                  no key column is found or the key cell is empty
+#   watch_columns  columns whose changes are reported; all when omitted
+#
+# Column titles match the header text, ignoring case and extra spaces.
+#
+# Examples (uncomment and replace <file-id>):
+
+# [[files]]
+# id = "https://docs.google.com/document/d/<file-id>/edit"
+# name = "Project brief"
+# access = "read"
+#
+# [[files]]
+# id = "https://docs.google.com/spreadsheets/d/<file-id>/edit"
+# name = "Buyer tracker"
+# access = "read-write"
+# sheets = ["Buyers"]
+# header_row = 2
+# key_columns = ["Buyer ID"]
+# label_columns = ["Company"]
+# watch_columns = ["Status", "Owner", "Next step"]
