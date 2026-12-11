@@ -282,23 +282,56 @@ def load_archive_ingestion_state(
     return ingested, skipped, rules
 
 
+RULE_SCOPES = {"subtype": "subtype", "user": "user_id", "bot": "bot_id"}
+
+
+def message_bot_ids(message: SlackMessage) -> set[str]:
+    """Bot IDs a message carries, from bot_id or bot_profile.id.
+
+    Webhook and app posts usually have subtype bot_message, no user, and a
+    bot_id; some exports only fill bot_profile.
+    """
+    profile = message.data.get("bot_profile") or {}
+    ids = {message.data.get("bot_id"), profile.get("id") if isinstance(profile, dict) else None}
+    return {value for value in ids if value}
+
+
 def matching_rule(
     message: SlackMessage, rules: list[dict[str, str]]
 ) -> dict[str, str] | None:
+    """Return the first skip rule that matches this message, or None.
+
+    Rules match on the message alone, never on its thread state, so a bot
+    reply that would reopen a thread is skipped like a top-level bot post.
+    """
     for rule in rules:
         if rule.get("decision") != "skip":
             continue
         if rule.get("channel_id") and rule["channel_id"] != message.channel_id:
             continue
-        if rule.get("scope") == "subtype" and rule.get("subtype") == message.data.get(
-            "subtype"
-        ):
+        scope = rule.get("scope")
+        if scope == "subtype" and rule.get("subtype") == message.data.get("subtype"):
             return rule
-        if rule.get("scope") == "user" and rule.get("user_id") == message.data.get(
+        if scope == "user" and rule.get("user_id") and rule["user_id"] == message.data.get(
             "user"
         ):
             return rule
+        if scope == "bot" and rule.get("bot_id") in message_bot_ids(message):
+            return rule
     return None
+
+
+def invalid_rules(rules: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Skip rules that can never match: unknown scope or missing match field."""
+    return [
+        rule
+        for rule in rules
+        if rule.get("decision") == "skip"
+        and (
+            rule.get("scope") not in RULE_SCOPES
+            or not rule.get(RULE_SCOPES[rule["scope"]])
+        )
+    ]
 
 
 def message_matches_rules(message: SlackMessage, rules: list[dict[str, str]]) -> bool:
@@ -308,6 +341,8 @@ def message_matches_rules(message: SlackMessage, rules: list[dict[str, str]]) ->
 def describe_rule(rule: dict[str, str]) -> str:
     if rule.get("scope") == "subtype":
         return f"rule: subtype={rule.get('subtype')}"
+    if rule.get("scope") == "bot":
+        return f"rule: bot={rule.get('bot_id')}"
     return f"rule: user={rule.get('user_id')}"
 
 
@@ -1050,6 +1085,28 @@ def message_to_json(
     }
 
 
+def message_with_state_json(
+    message: SlackMessage,
+    user_names: dict[str, str],
+    raw_dir: Path,
+    ingested_keys: set[tuple[str, str, str]],
+    skipped_keys: set[tuple[str, str, str]],
+    rules: list[dict[str, str]],
+) -> dict:
+    """Candidate message JSON plus its state.
+
+    Ordinary groups hold only "candidate" messages. A reactivated thread is
+    shown whole for context, so it may also hold "ingested" or "skipped"
+    messages; only its "candidate" messages are new.
+    """
+    state, reason = message_state(message, ingested_keys, skipped_keys, rules, raw_dir)
+    return {
+        **message_to_json(message, user_names, raw_dir),
+        "state": state,
+        "skipped_reason": reason,
+    }
+
+
 def group_context_to_json(
     group_context: GroupContext, user_names: dict[str, str], raw_dir: Path
 ) -> dict:
@@ -1296,6 +1353,13 @@ def threads_command(args: argparse.Namespace) -> int:
         ingested_keys, skipped_keys, rules = load_archive_ingestion_state(
             database_path, raw_dir
         )
+        for rule in invalid_rules(rules):
+            print(
+                f"Warning: ignoring rule in {rules_path_from_database(database_path)} "
+                f"that cannot match (scope must be subtype, user or bot with its "
+                f"subtype, user_id or bot_id): {json.dumps(rule, sort_keys=True)}",
+                file=sys.stderr,
+            )
         thread_groups = discover_thread_groups(
             messages, ingested_keys, skipped_keys, raw_dir, rules
         )
@@ -1321,7 +1385,10 @@ def threads_command(args: argparse.Namespace) -> int:
                             "thread_ts": group.thread_ts,
                             "reactivated": group.reactivated,
                             "messages": [
-                                message_to_json(m, user_names, raw_dir)
+                                message_with_state_json(
+                                    m, user_names, raw_dir,
+                                    ingested_keys, skipped_keys, rules,
+                                )
                                 for m in group.messages
                             ],
                             **group_context_to_json(

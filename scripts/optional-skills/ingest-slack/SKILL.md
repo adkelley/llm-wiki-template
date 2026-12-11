@@ -117,7 +117,10 @@ and a payload hash; it never prompts. Add `--full` to the text view to avoid the
 message to write a source page. `messages` accepts the same two flags.
 In JSON, each file has `local_path` (relative to the archive directory, `null`
 when no local copy exists) and each message has `author_resolved`, which is
-`false` when the author is only a raw Slack ID.
+`false` when the author is only a raw Slack ID. In `threads` JSON each
+candidate message also has a `state`: `candidate` for new messages, or
+`ingested` / `skipped` (with `skipped_reason`) for older messages shown because
+a reactivated thread is listed whole. Only `candidate` messages are new.
 
 Without `--no-prompt` the helper waits for an interactive selection and will
 hang when run from an agent shell. The user's selection happens in
@@ -263,6 +266,23 @@ ingestion time. The same archive directory may also contain `decisions.jsonl`
 for explicit permanent message exclusions and `rules.jsonl` for reusable
 message filters such as `channel_join`. A permanent thread skip is expanded to
 messages currently in that thread; future replies remain discoverable.
+
+Each `rules.jsonl` line is one JSON object with `"decision": "skip"`, a
+`scope`, the field that scope matches, and optionally `channel_id` and
+`reason`:
+
+| `scope` | Matches | Example |
+| --- | --- | --- |
+| `subtype` | `subtype` equals the message's Slack subtype | `{"scope": "subtype", "subtype": "channel_join", "decision": "skip"}` |
+| `user` | `user_id` equals the message's `user` | `{"scope": "user", "user_id": "U0123", "decision": "skip"}` |
+| `bot` | `bot_id` equals the message's `bot_id` or `bot_profile.id` | `{"scope": "bot", "bot_id": "B0123", "channel_id": "C0123", "decision": "skip"}` |
+
+Use a `bot` rule for webhook or app posts: they usually have no `user`, so a
+`user` rule cannot match them. Rules apply to every message on its own,
+whatever its thread state, so a matching bot reply does not reopen an ingested
+or skipped thread. If a human reply reopens it, the bot reply is still shown in
+the thread for context, marked `skipped`. `threads` prints a warning on stderr
+for a rule it cannot use, such as an unknown scope or a missing match field.
 
 Commit these ingest files along with the wiki. Do not commit the
 `refresh/` folder next to them: it holds regenerable refresh logs and is

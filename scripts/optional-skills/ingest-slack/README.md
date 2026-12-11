@@ -174,6 +174,11 @@ declines are deferred and are not recorded as skips. When a new message makes
 a previously skipped thread relevant, the LLM asks whether to ingest the full
 current thread for context.
 
+`rules.jsonl` supports three scopes: `subtype` (match a Slack subtype),
+`user` (match `user_id`) and `bot` (match `bot_id`, for webhook and app posts
+that have no user). Rules apply to each message on its own, so a matching bot
+reply never reopens a thread. See `SKILL.md` for the record format.
+
 If ingestion is interrupted, successfully recorded messages are omitted from
 later scans and unrecorded messages remain available for the next `/scan-raw`.
 Recording the same message and source path again is idempotent; conflicting

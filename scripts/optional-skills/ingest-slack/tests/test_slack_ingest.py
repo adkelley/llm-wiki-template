@@ -1346,5 +1346,144 @@ class SlackBotReplyContextTests(SlackIngestTests):
         self.assertIsNone(slack_ingest.find_likely_reply(later_bot, [bot]))
 
 
+class SlackArchiveTestCase(unittest.TestCase):
+    """Temporary archive helpers without re-running SlackIngestTests' tests."""
+
+    setUp = SlackIngestTests.setUp
+    create_database = SlackIngestTests.create_database
+
+    def enter_temporary_directory(self) -> None:
+        original_directory = Path.cwd()
+        os.chdir(self.temporary_directory.name)
+        self.addCleanup(lambda: os.chdir(original_directory))
+
+
+class SlackBotRuleTests(SlackArchiveTestCase):
+    BOT_ID = "B0WEBHOOK"
+    PARENT_TS = "1765400000.000100"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enter_temporary_directory()
+        self.database_path = self.create_database()
+        self.state_dir = Path(".llm-wiki") / "slack" / self.database_path.parent.name
+        self.state_dir.mkdir(parents=True)
+        (self.state_dir / "rules.jsonl").write_text(json.dumps({
+            "scope": "bot", "bot_id": self.BOT_ID, "channel_id": "C1",
+            "decision": "skip", "reason": "webhook posts",
+        }) + "\n", encoding="utf-8")
+
+    def insert(self, message_id: int, ts: str, text: str, data: dict,
+               thread_ts: str | None = None, is_parent: bool = False) -> None:
+        connection = sqlite3.connect(self.database_path)
+        try:
+            with connection:
+                connection.execute(
+                    "INSERT INTO MESSAGE (ID, CHUNK_ID, CHANNEL_ID, TS, PARENT_ID, "
+                    "THREAD_TS, IS_PARENT, TXT, DATA) VALUES (?, 1, 'C1', ?, NULL, ?, ?, ?, ?)",
+                    (message_id, ts, thread_ts, is_parent, text, json.dumps(data)),
+                )
+        finally:
+            connection.close()
+
+    def webhook_data(self, **extra) -> dict:
+        # Webhook posts have no user, subtype bot_message, and a bot_id.
+        return {"subtype": "bot_message", "bot_id": self.BOT_ID,
+                "username": "wiki-bot", "user": None, **extra}
+
+    def record_ingested(self, ts: str) -> None:
+        archive = slack_ingest.archive_identity(self.database_path, Path("raw"))
+        with (self.state_dir / "slack-ingest-manifest.jsonl").open("a") as handle:
+            handle.write(json.dumps({
+                "archive_path": archive, "channel_id": "C1", "message_ts": ts,
+                "payload_sha256": "x", "source_path": "wiki/sources/x.md",
+                "ingested_at": "2026-12-10T00:00:00Z",
+            }) + "\n")
+
+    def threads(self) -> tuple[list[dict], str]:
+        args = slack_ingest.build_parser().parse_args(
+            ["threads", "--no-prompt", "--format", "json", "--database",
+             str(self.database_path), "--channel-id", "C1"]
+        )
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            slack_ingest.threads_command(args)
+        return json.loads(output.getvalue())["archives"][0]["thread_groups"], errors.getvalue()
+
+    def candidate_ts(self, groups: list[dict]) -> set[str]:
+        return {m["message_ts"] for g in groups for m in g["messages"]}
+
+    def test_bot_rule_skips_top_level_webhook_post_without_user(self) -> None:
+        self.insert(70, "1765400100.000100", "ingest update", self.webhook_data())
+        groups, _ = self.threads()
+        self.assertNotIn("1765400100.000100", self.candidate_ts(groups))
+
+    def test_bot_rule_matches_bot_profile_id(self) -> None:
+        self.insert(70, "1765400100.000100", "repost",
+                    {"subtype": "bot_message", "bot_profile": {"id": self.BOT_ID}})
+        groups, _ = self.threads()
+        self.assertNotIn("1765400100.000100", self.candidate_ts(groups))
+
+    def test_bot_reply_does_not_reopen_ingested_thread(self) -> None:
+        self.insert(70, self.PARENT_TS, "question", {"user": "U1"},
+                    thread_ts=self.PARENT_TS, is_parent=True)
+        self.record_ingested(self.PARENT_TS)
+        self.insert(71, "1765400200.000100", "bot answer",
+                    self.webhook_data(thread_ts=self.PARENT_TS),
+                    thread_ts=self.PARENT_TS)
+
+        groups, _ = self.threads()
+
+        self.assertFalse(any(g["reactivated"] for g in groups))
+        self.assertNotIn("1765400200.000100", self.candidate_ts(groups))
+        self.assertNotIn(self.PARENT_TS, self.candidate_ts(groups))
+
+    def test_human_reply_reopens_thread_and_bot_reply_is_marked_skipped(self) -> None:
+        self.insert(70, self.PARENT_TS, "question", {"user": "U1"},
+                    thread_ts=self.PARENT_TS, is_parent=True)
+        self.record_ingested(self.PARENT_TS)
+        self.insert(71, "1765400200.000100", "bot answer",
+                    self.webhook_data(thread_ts=self.PARENT_TS),
+                    thread_ts=self.PARENT_TS)
+        self.insert(72, "1765400300.000100", "thanks", {"user": "U2"},
+                    thread_ts=self.PARENT_TS)
+
+        groups, _ = self.threads()
+
+        group = next(g for g in groups if g["thread_ts"] == self.PARENT_TS)
+        self.assertTrue(group["reactivated"])
+        states = {m["message_ts"]: (m["state"], m["skipped_reason"]) for m in group["messages"]}
+        self.assertEqual(states[self.PARENT_TS], ("ingested", None))
+        self.assertEqual(states["1765400200.000100"], ("skipped", f"rule: bot={self.BOT_ID}"))
+        self.assertEqual(states["1765400300.000100"], ("candidate", None))
+
+    def test_bot_rule_respects_channel_scope(self) -> None:
+        message = slack_ingest.SlackMessage(
+            archive_path=self.database_path, chunk_id=1, session_id=1,
+            chunk_type_id=0, channel_id="C2", message_ts="1.1", thread_ts=None,
+            parent_id=None, is_parent=False, text="", data=self.webhook_data(),
+        )
+        rules = slack_ingest.load_manifest_records(self.state_dir / "rules.jsonl")
+        self.assertFalse(slack_ingest.message_matches_rules(message, rules))
+
+    def test_user_rule_without_user_id_no_longer_matches_userless_bot_posts(self) -> None:
+        message = slack_ingest.SlackMessage(
+            archive_path=self.database_path, chunk_id=1, session_id=1,
+            chunk_type_id=0, channel_id="C1", message_ts="1.1", thread_ts=None,
+            parent_id=None, is_parent=False, text="", data=self.webhook_data(),
+        )
+        self.assertFalse(slack_ingest.message_matches_rules(
+            message, [{"scope": "user", "decision": "skip"}]
+        ))
+
+    def test_unusable_rule_is_reported_on_stderr(self) -> None:
+        (self.state_dir / "rules.jsonl").write_text(json.dumps({
+            "scope": "app", "app_id": "A1", "decision": "skip",
+        }) + "\n", encoding="utf-8")
+        _, errors = self.threads()
+        self.assertIn("ignoring rule", errors)
+        self.assertIn('"scope": "app"', errors)
+
+
 if __name__ == "__main__":
     unittest.main()
