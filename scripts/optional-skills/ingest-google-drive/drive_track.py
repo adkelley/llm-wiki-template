@@ -30,7 +30,10 @@ reporting the change, so a failed pass is retried next time.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import difflib
+import io
 import json
 import os
 import re
@@ -285,14 +288,54 @@ def header_key(value) -> str:
     return clean(value).casefold()
 
 
+ZIP_MAGIC = b"PK\x03\x04"  # an .xlsx is a zip archive
+
+
+def workbook_bytes(path: Path) -> bytes:
+    """The .xlsx bytes behind --xlsx, whatever form the connector gave.
+
+    Drive connectors differ: one saves the binary workbook to disk and returns
+    its path, another returns the content as base64, sometimes inside a JSON
+    object. Accept the workbook itself, a file of base64 text, or a JSON file
+    whose "content" is base64. A JSON stub saying the file was sent separately
+    is not the workbook; say where to look instead.
+    """
+    data = path.read_bytes()
+    if data.startswith(ZIP_MAGIC):
+        return data
+    text = data.decode("utf-8", errors="replace").strip()
+    if text.startswith("{"):
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            payload = None
+        content = payload.get("content") if isinstance(payload, dict) else None
+        if not isinstance(content, str) or "sent separately" in content:
+            raise TrackError(
+                f"{path} is the connector's reply, not the workbook. The binary was "
+                "saved to a separate file (the download result names its path); "
+                "pass that file to --xlsx")
+        text = content.strip()
+    try:
+        decoded = base64.b64decode("".join(text.split()), validate=True)
+    except (binascii.Error, ValueError):
+        decoded = b""
+    if decoded.startswith(ZIP_MAGIC):
+        return decoded
+    raise TrackError(
+        f"{path} is not an .xlsx workbook (nor base64 of one); export the file as "
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
 def read_rows(xlsx: Path, entry: dict) -> tuple[dict, list[str]]:
     """Read the configured sheets into {sheet: {row key: {label, column: value}}}."""
     try:
         import openpyxl  # only --xlsx needs it
     except ModuleNotFoundError as exc:
         raise TrackError("--xlsx needs openpyxl: python3 -m pip install openpyxl") from exc
+    data = workbook_bytes(xlsx)
     try:
-        book = openpyxl.load_workbook(xlsx, data_only=True, read_only=True)
+        book = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     except Exception as exc:  # openpyxl raises several types for bad files
         raise TrackError(f"cannot read {xlsx} as .xlsx: {exc}") from exc
     header_row = entry.get("header_row", 1)
@@ -590,7 +633,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "(optional only for --action deprecated)")
     for command in (compare, record):
         command.add_argument("--text", type=Path, help="file content as text or Markdown")
-        command.add_argument("--xlsx", type=Path, help="spreadsheet exported as .xlsx")
+        command.add_argument("--xlsx", type=Path,
+                             help="spreadsheet as .xlsx: the saved workbook, or base64 of it")
     record.add_argument("--page", required=True, help="the summary page, e.g. wiki/sources/x.md")
     record.add_argument("--action", required=True, choices=RECORD_ACTIONS)
     access.add_argument("--action", required=True,

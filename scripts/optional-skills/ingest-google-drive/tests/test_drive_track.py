@@ -393,6 +393,35 @@ class DriveTrackXlsxTest(DriveTrackBase):
                                            "column": "Owner", "old": "Sam", "new": "Lee"}])
         self.assertTrue(any("Region" in w for w in out["warnings"]), out)
 
+    def test_xlsx_accepts_base64_and_json_content(self):
+        import base64
+
+        path = Path(self.workbook("saved.xlsx", ["ID", "Company", "Status"], [[1, "Acme", "New"]]))
+        encoded = base64.encodebytes(path.read_bytes()).decode()  # wrapped lines
+        b64 = Path(self.temp.name) / "download.b64"
+        b64.write_text(encoded)
+        reply = Path(self.temp.name) / "download.json"
+        reply.write_text(json.dumps({"id": SHEET_ID, "content": encoded}))
+        for given in (path, b64, reply):
+            code, out = self.run_cli("compare", "--file-id", SHEET_ID, "--modified-time", "T1",
+                                     "--xlsx", str(given))
+            self.assertEqual(code, 0, (given.name, out))
+            self.assertEqual(out["rows"], {"Buyers": 1}, given.name)
+
+    def test_xlsx_connector_stub_and_non_workbook_are_explained(self):
+        stub = Path(self.temp.name) / "reply.json"
+        stub.write_text(json.dumps({"id": SHEET_ID, "content": "(file sent separately)"}))
+        code, out = self.run_cli("compare", "--file-id", SHEET_ID, "--modified-time", "T1",
+                                 "--xlsx", str(stub))
+        self.assertEqual(code, 1, out)
+        self.assertIn("connector's reply, not the workbook", out["error"])
+        text = Path(self.temp.name) / "notes.txt"
+        text.write_text("Status: all good\n")
+        code, out = self.run_cli("compare", "--file-id", SHEET_ID, "--modified-time", "T1",
+                                 "--xlsx", str(text))
+        self.assertEqual(code, 1, out)
+        self.assertIn("not an .xlsx workbook", out["error"])
+
     def test_xlsx_missing_sheet_is_an_error(self):
         self.write_config(f'[[files]]\nid = "{SHEET_ID}"\nsheets = ["Nope"]\n')
         old = self.workbook("old.xlsx", ["ID"], [[1]])

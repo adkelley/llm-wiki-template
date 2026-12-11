@@ -137,9 +137,20 @@ For each file (or the one named):
    - Google Sheets and `.xlsx`: download/export as `.xlsx`
      (`exportMimeType`
      `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
-     for a Google Sheet). The Claude connector returns base64; decode it to
-     a file, for example
-     `python3 -c "import base64,sys; open(sys.argv[2],'wb').write(base64.b64decode(open(sys.argv[1]).read()))" in.b64 out.xlsx`.
+     for a Google Sheet). Connectors return the workbook in different
+     forms; handle whichever comes back:
+     - **Saved to disk** (Claude Code does this): the result names a file
+       (for example `.../tool-results/...-blob-<n>.xlsx`) and its `content`
+       says the file was sent separately. Copy that file into the scratch
+       directory and pass the copy to `--xlsx`. Never pass the JSON reply
+       itself.
+     - **Inline base64**: save the base64 text to a file in the scratch
+       directory and pass that file to `--xlsx` as is. Do not decode it by
+       hand; `drive_track.py` accepts the workbook, base64 of it, or a JSON
+       file whose `content` is base64.
+     Either way `compare` checks that it really is a workbook and says so if
+     it is not; do not fall back to `--text` for a spreadsheet, which loses
+     the row and cell diff.
    - Docs, Slides, PDFs, Word and other files: read the content as text and
      save it to a `.md` or `.txt` file. A PDF read may stop at 80 pages; if
      it does, download the whole file before saying something is not in it.
