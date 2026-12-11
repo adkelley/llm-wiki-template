@@ -1,8 +1,9 @@
 # ingest-sweep
 
 One command, or a background watcher, that runs every ingest skill installed
-in your wiki: `raw/` first, then mail, Apple Notes, voice memos and (if
-enabled) Otter, and Slack last. Clearly relevant items are ingested,
+in your wiki: `raw/` first, then mail, Apple Notes, voice memos, (if
+enabled) Otter and the Google Drive files tracked by `ingest-google-drive`,
+and Slack last. Clearly relevant items are ingested,
 clear noise is recorded as noise, and anything uncertain becomes a question
 that is asked once.
 
@@ -68,7 +69,11 @@ You can also grant either one for the session when you start the watcher
 - checks Slack every 2 minutes (`[slack] check_interval`), whatever the
   cycle, and on a new message wakes the agent for a Slack-only pass;
 - checks `raw/` and mail every 30 minutes (the cycle you named), and on
-  something new wakes the agent for a full pass.
+  something new wakes the agent for a full pass;
+- at the same cycle, if `ingest-google-drive` tracks any files, wakes the
+  agent for a Drive-only pass (`/ingest-sweep only drive`) when there is no
+  full pass to cover it. An unchanged file costs one metadata call and
+  nothing else. A sweep only reads Drive files; it never edits them.
 
 Quiet checks print nothing, so they cost no tokens. Mail matching your
 `noise_senders`, `noise_subjects` or `other_projects` doesn't wake it. It

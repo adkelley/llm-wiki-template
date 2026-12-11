@@ -342,6 +342,62 @@ class IngestWatchTest(unittest.TestCase):
         self.write_rules("[mail\n")
         self.assertIn("rules.toml unreadable", self.watch())
 
+    # --- Google Drive (ingest-google-drive) -----------------------------------
+    DRIVE_FILES = '''\
+        [[files]]
+        id = "FILE1"
+        name = "Example tracker"
+        access = "read"
+        '''
+
+    def add_drive(self, files=DRIVE_FILES, helper=True):
+        if helper:
+            drive = self.skills / "ingest-google-drive"
+            drive.mkdir(exist_ok=True)
+            (drive / "drive_track.py").write_text("")
+        config = self.wiki / ".llm-wiki" / "google-drive" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(textwrap.dedent(files))
+
+    def test_drive_is_due_once_per_full_cycle(self):
+        self.add_drive()
+        out = self.watch("--interval", "30m")
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("due drive=1 - run /ingest-sweep only drive", out)
+        self.assertEqual(self.watch("--interval", "30m"), "")  # not due again yet
+        self.assertIn("due drive=1", self.watch("--interval", "30m", "--full"))
+
+    def test_a_full_pass_line_covers_drive(self):
+        self.add_drive()
+        (self.wiki / "raw" / "a.md").write_text("a")
+        out = self.watch()
+        self.assertIn("new raw=1 - run /ingest-sweep", out)
+        self.assertNotIn("drive", out)
+        # once raw/ has been announced, the next cycle names Drive again
+        self.assertIn("due drive=1", self.watch("--full"))
+
+    def test_drive_needs_the_skill_and_tracked_files(self):
+        self.add_drive(helper=False)
+        self.assertEqual(self.watch("--full"), "")
+        self.add_drive(files="# no files yet\n")
+        self.assertEqual(self.watch("--full"), "")
+        self.add_drive(files='[[files]]\nname = "no id"\n')
+        self.assertEqual(self.watch("--full"), "")
+        self.add_drive(files=self.DRIVE_FILES + '[[files]]\nid = "FILE2"\n')
+        self.assertIn("due drive=2", self.watch("--full"))
+
+    def test_drive_can_be_disabled_or_left_out(self):
+        self.add_drive()
+        self.write_config('disabled = ["drive"]\n')
+        self.assertEqual(self.watch("--full"), "")
+        self.write_config("")
+        self.assertEqual(self.watch("--only", "raw", "--full"), "")
+        self.assertIn("due drive=1", self.watch("--only", "drive", "--full"))
+
+    def test_unreadable_drive_config_is_reported(self):
+        self.add_drive(files="[[files]\n")
+        self.assertIn("google-drive config.toml unreadable", self.watch())
+
     # --- single instance ---------------------------------------------------
     def start_watcher(self):
         process = subprocess.Popen(

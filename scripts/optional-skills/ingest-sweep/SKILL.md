@@ -8,7 +8,8 @@ description: |
   watcher. Also trigger for "what did you
   ingest?" or "give me a rundown" after a sweep. Detects which ingest skills
   are installed and usable in this wiki, then runs one pass over them: source
-  channels first (raw/, mail, notes, recordings) and Slack last, so questions
+  channels first (raw/, mail, notes, recordings, tracked Google Drive files)
+  and Slack last, so questions
   in Slack are answered from an up-to-date wiki. Ingests what is clearly in
   scope, records clear noise, asks each real question once, and keeps a ledger
   of every action. Orchestrates the existing ingest skills; never reimplements
@@ -95,6 +96,8 @@ Codex session and a Claude session see the same ledger and lock.
 - `/ingest-sweep stop`: stop the watcher.
 - `/ingest-sweep only mail,raw` or `skip slack`: limit channels for this run
   or schedule.
+- `/ingest-sweep only drive`: check only the Google Drive files tracked by
+  `ingest-google-drive` (Step 0, Step 4b and Step 6).
 - `/ingest-sweep rundown [today|since <time>]`, or "what did you ingest?":
   report from the ledger (see "Rundown"). This does no ingest.
 
@@ -117,6 +120,13 @@ schedules:
   `scan` (headers only), minus `[mail] noise_senders`, `noise_subjects` and
   `other_projects` from `config.toml` and `rules.toml`. A change prints
   `new raw=N mail=N - run /ingest-sweep`.
+- **Tracked Google Drive files, at the same cycle**, when `ingest-google-drive`
+  is installed and `.llm-wiki/google-drive/config.toml` lists at least one
+  `[[files]]` entry. The watcher cannot read Drive (only the agent's Drive
+  connector can), so when the full check has nothing new to announce from
+  raw/ or mail it prints `due drive=N - run /ingest-sweep only drive`. A
+  full-pass line covers Drive instead. This wakes the agent once per cycle;
+  an unchanged file costs one metadata call and no report.
 
 It checks only channels that are installed and not in `disabled`. Apple
 Notes, voice memos and Otter are not polled; a full pass checks them. The
@@ -152,6 +162,9 @@ Then:
      raw/, mail, Apple Notes, voice or Otter; they wait for the user's cycle.
      Replies are answered from the wiki as it stands after the last full
      pass.
+   - `... - run /ingest-sweep only drive`: Step 0, Step 4b and Step 6 only.
+     If no tracked file changed, the pass ends silently: no report, ledger
+     entry, log entry or commit. An unavailable connector is still reported.
    - `... - run /ingest-sweep`: a full pass over every channel, Slack last.
    - `watcher already running (pid N)`: another watcher already covers this
      wiki. Do not start one; tell the user the pid if it is not your own.
@@ -216,7 +229,14 @@ check.
    | 3 | apple-notes | `ingest-apple-notes` | `config.toml` exists and `scan_notes.py preflight` passes |
    | 4 | voice | `ingest-voice` (template folder `ingest-just-record`) | `config.md` names a recordings folder that exists |
    | 5 | otter | `ingest-otter-transcript` | `[otter] poll = true` in config and `OTTER_API_KEY` is set |
+   | 6 | drive | `ingest-google-drive` | `.llm-wiki/google-drive/config.toml` lists at least one `[[files]]` entry and its Drive connector preflight passes |
    | last | slack | `ingest-slack` + `refresh-slack` (+ `send-slack` for replies) | a `slackdump.sqlite` exists under `raw/Slack/` (any depth) and the refresh succeeds |
+
+   When the Drive connector is missing or signed out, report
+   `unavailable: drive (no Google Drive connector — see /ingest-google-drive)`
+   as one line (not one per file), the first time in a session like any
+   unavailable channel. Later `only drive` passes in that session end
+   silently until the connector is back.
 
    **Slack always runs last.** It is where people ask the bot questions, so
    it must see a wiki that already holds this pass's new files and mail.
@@ -310,6 +330,21 @@ with the helper's `--list` mode, check each against the guard, and ingest
 transcripts only, never Otter's own summaries. When polling is off, Otter
 stays on request only.
 
+## Step 4b - Tracked Google Drive files
+
+Run the `ingest-google-drive` workflow for every tracked file, following
+`{skills_root}/ingest-google-drive/SKILL.md`: preflight, then for each file
+its metadata and `drive_track.py seen`. An unchanged file stops there. A
+changed file is compared with its last read, and its summary page is updated,
+superseded or deprecated as that skill says. Record one `drive_changed`
+ledger entry per changed file, with the page, a one-sentence `about`, and
+that skill's action (`summarized`, `updated`, `superseded`, `deprecated`) in
+`detail`. Skip its own commit step; the sweep commits once (Step 6).
+
+A sweep is read-only on Drive: it never writes to a Drive file, whatever the
+file's `access`. Writes happen only when the user asks, through
+`/ingest-google-drive`.
+
 ## Step 5 - Slack (last in a full pass)
 
 In a full pass, Slack runs last, so questions are answered from a wiki that
@@ -379,7 +414,10 @@ For each archive under `raw/Slack/`, meaning each folder holding a
    For a question:
    - Answer from the wiki only, including what this pass ingested. Give facts
      that change over time with their source and as-of date ("As of the
-     January 14 status page…").
+     January 14 status page…"). A question about a file tracked by
+     `ingest-google-drive` is answered from a live read of that file (this
+     pass's read, or a new one), stamped with its `modifiedTime` ("as of the
+     tracker saved 12:30 today"), not from its summary page alone.
    - Before saying the wiki doesn't know, read anything the asker attached.
      If the wiki sits inside a larger project folder, also look in the
      project's folders that are not linked into `raw/` (the folders
@@ -490,7 +528,8 @@ action, when it happens:
 ```
 
 Actions: `ingested`, `repointed`, `superseded`, `moved`, `replied`, `noise`,
-`dismissed` (a Slack mention that needs no reply), `rule_added`,
+`dismissed` (a Slack mention that needs no reply), `drive_changed` (a
+tracked Drive file changed; see Step 4b), `rule_added`,
 `queued_question`, `answered_question`, `expired`, `channel_unavailable`,
 `error`.
 
@@ -534,7 +573,9 @@ rebuilt, and that noise shows as counts only.
    nothing new makes no commit and no `wiki/log.md` entry. Follow the wiki's
    Git Procedure: one commit per pass, with a message naming each ingested
    item. Stage `.llm-wiki/ingest-sweep/rules.toml` when this pass added a
-   rule; never stage anything else in `.llm-wiki/ingest-sweep/`.
+   rule; never stage anything else in `.llm-wiki/ingest-sweep/`. Stage
+   `.llm-wiki/google-drive/state.jsonl` when Step 4b recorded a change; never
+   its `cache/`.
 3. If recall is configured, run its index update once.
 4. Remove `sweep.lock`.
 
@@ -550,6 +591,7 @@ Otherwise, at most one line per item, in sweep order:
 
     Raw: status page v4, 3 new action items (supersedes v3)
     Mail: ingested 1 (Draft project plan); 8 noise; moved 1 to Project
+    Drive: project tracker (saved 12:30): 2 status changes, 1 row added; summary updated
     Slack: ingested 1, B. Member: will review the plan this afternoon
     Replies: answered B. Member in thread 1700000000.000100 ("is the plan logged?")
     Added noise rule: daily@newsletter.example.com (recorded as noise 3 times)

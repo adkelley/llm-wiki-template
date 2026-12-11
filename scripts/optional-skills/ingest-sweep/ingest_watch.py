@@ -16,6 +16,11 @@ Two schedules (only for channels that are installed and not disabled):
   raw/ and an ingest-mail scan (headers only, minus [mail] noise_senders,
   noise_subjects and other_projects). A change prints
   "new raw=N mail=N - run /ingest-sweep".
+- Google Drive files tracked by ingest-google-drive ([[files]] in the wiki's
+  .llm-wiki/google-drive/config.toml), at the same cycle. Only the agent's
+  Drive connector can read them, so when the full check has nothing new to
+  announce from raw/ or mail it prints "due drive=N - run /ingest-sweep only
+  drive"; a "new raw=..." line runs a full pass, which covers Drive anyway.
 
 Apple Notes, voice memos and Otter are not polled here; a full sweep checks
 them when it runs.
@@ -56,7 +61,7 @@ SKILL_DIR = Path(__file__).resolve().parent
 SKILLS_ROOT = SKILL_DIR.parent
 STALE_LOCK_SECONDS = 30 * 60
 COMMAND_TIMEOUT = 15 * 60
-CHANNELS = ("raw", "mail", "slack")
+CHANNELS = ("raw", "mail", "drive", "slack")
 FULL_CHANNELS = ("raw", "mail")
 DEFAULT_SLACK_INTERVAL = 120
 # A 2-minute Slack refresh writes a log per archive per check. Keep the logs of
@@ -70,6 +75,9 @@ RULE_KEYS = {
     "mail": ("noise_senders", "noise_subjects", "other_projects"),
 }
 PID_FILE = "watch.pid"
+# Tracked Drive files, owned by the ingest-google-drive skill.
+DRIVE_CONFIG_PATH = Path(".llm-wiki") / "google-drive" / "config.toml"
+DRIVE_HELPER = Path("ingest-google-drive") / "drive_track.py"
 
 
 def emit(line: str) -> None:
@@ -273,12 +281,25 @@ def check_slack(wiki: Path) -> tuple[list[str], list[str], list[str], list[str]]
     return items, errors, notes, archives
 
 
-def enabled_channels(config: dict) -> list[str]:
+def drive_files(wiki: Path) -> tuple[list[dict], str | None]:
+    """The [[files]] entries with an id in the wiki's ingest-google-drive
+    config, or none when that skill is not installed."""
+    if not (SKILLS_ROOT / DRIVE_HELPER).is_file():
+        return [], None
+    data, note = read_toml(wiki / DRIVE_CONFIG_PATH, "google-drive config.toml")
+    files = data.get("files", [])
+    if not isinstance(files, list):
+        return [], note
+    return [f for f in files if isinstance(f, dict) and f.get("id")], note
+
+
+def enabled_channels(config: dict, drive: int = 0) -> list[str]:
     disabled = set(config.get("disabled", []))
     available = {
         "raw": True,
         "mail": (SKILLS_ROOT / "ingest-mail" / "scan_mail.py").is_file()
         and (SKILLS_ROOT / "ingest-mail" / "config.toml").is_file(),
+        "drive": drive > 0,
         "slack": (SKILLS_ROOT / "ingest-slack" / "slack_ingest.py").is_file(),
     }
     return [name for name in CHANNELS if available[name] and name not in disabled]
@@ -353,8 +374,8 @@ def slack_tick(wiki: Path, state: dict) -> None:
 
 
 def full_tick(wiki: Path, state: dict, config: dict, channels: list[str],
-              alerts: list[str]) -> None:
-    """Check raw/ and mail at the user's cycle."""
+              alerts: list[str], drive: int = 0) -> None:
+    """Check raw/ and mail at the user's cycle; say when Drive files are due."""
     items, errors = [], list(alerts)
     if "raw" in channels:
         found, failed = check_raw(wiki, config)
@@ -374,6 +395,8 @@ def full_tick(wiki: Path, state: dict, config: dict, channels: list[str],
         "errors": errors,
     }
     if signature == previous or not (items or errors):
+        if drive:  # nothing for a full pass, which would have covered Drive
+            emit(f"due drive={drive} - run /ingest-sweep only drive")
         return
     counts = " ".join(f"{c}={sum(i.startswith(c + ':') for i in items)}" for c in channels)
     line = f"new {counts}"
@@ -394,11 +417,15 @@ def tick(wiki: Path, state_dir: Path, interval: int, only: list[str] | None,
     Returns the number of seconds until the next tick."""
     config, config_notes = load_config(wiki)
     slack_interval, interval_note = slack_interval_from(config)
-    channels = [c for c in enabled_channels(config) if not only or c in only]
+    tracked, drive_note = drive_files(wiki)
+    channels = [c for c in enabled_channels(config, len(tracked)) if not only or c in only]
     slack_on = "slack" in channels
     full_channels = [c for c in channels if c in FULL_CHANNELS]
+    drive = len(tracked) if "drive" in channels else 0
+    if "drive" in config.get("disabled", []) or (only and "drive" not in only):
+        drive_note = None
 
-    alerts = config_notes + ([interval_note] if interval_note else [])
+    alerts = config_notes + [note for note in (interval_note, drive_note) if note]
     age = sweep_lock_age(state_dir)
     if age is not None:
         if age < STALE_LOCK_SECONDS:
@@ -409,9 +436,9 @@ def tick(wiki: Path, state_dir: Path, interval: int, only: list[str] | None,
     state = read_state(state_dir)
     if slack_on:
         slack_tick(wiki, state)
-    if full_channels and (force_full or full_check_due(state, interval)):
-        full_tick(wiki, state, config, full_channels, alerts)
-    elif alerts and not full_channels:
+    if (full_channels or drive) and (force_full or full_check_due(state, interval)):
+        full_tick(wiki, state, config, full_channels, alerts, drive)
+    elif alerts and not (full_channels or drive):
         emit("ERRORS: " + "; ".join(alerts) + " - run /ingest-sweep")
     write_state(state_dir, state)
 
@@ -476,13 +503,13 @@ def release_pid_file(state_dir: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--interval", type=parse_interval, default=600,
-                        help="the user's cycle for raw/ and mail, e.g. 30m (default 10m)")
+                        help="the user's cycle for raw/, mail and Drive, e.g. 30m (default 10m)")
     parser.add_argument("--once", action="store_true",
                         help="run one tick (Slack, plus the full check if due) and exit")
     parser.add_argument("--full", action="store_true",
                         help="with --once: run the full check now even if not due")
     parser.add_argument("--wiki", type=Path, help="wiki root (default: found from here)")
-    parser.add_argument("--only", help="comma-separated channels to check: raw,mail,slack")
+    parser.add_argument("--only", help="comma-separated channels to check: raw,mail,drive,slack")
     args = parser.parse_args(argv)
 
     wiki = args.wiki.resolve() if args.wiki else find_wiki_root(Path.cwd()) or find_wiki_root(SKILL_DIR)

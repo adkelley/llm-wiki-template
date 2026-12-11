@@ -8,7 +8,7 @@
 # .llm-wiki/ingest-sweep/rules.toml, not here, so they survive a reinstall
 # and reach other machines. Lists still found here are merged with it.
 
-disabled = []                    # channels to skip: raw, mail, apple-notes, voice, otter, slack
+disabled = []                    # channels to skip: raw, mail, apple-notes, voice, otter, drive, slack
 expire_questions_after_days = 14 # close unanswered questions as do-not-ingest; 0 = never
 
 [mail]
