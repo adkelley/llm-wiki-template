@@ -625,11 +625,60 @@ write_recall_config() {
     "$collection_name"
 }
 
+# Codex rules (experimental in Codex) that let send-slack's two delivery
+# commands run without a second approval prompt. The skill's own
+# preview-then-approve step stays the safeguard. Offered, never written
+# silently, and an existing rules file is never edited.
+print_codex_send_slack_rules() {
+  cat <<'RULES'
+# send-slack: let approved Slack posts through without a second prompt.
+# send-slack still previews each message and waits for approval first.
+prefix_rule(
+    pattern = ["python3", "skills/send-slack/slack_send.py", ["send", "post"]],
+    decision = "allow",
+    justification = "send-slack posts only text the user approved in the conversation",
+)
+RULES
+}
+
+offer_codex_send_slack_rules() {
+  local rules_file="$repo_root/.codex/rules/send-slack.rules"
+
+  if [ -e "$rules_file" ]; then
+    printf 'Preserved existing Codex rules file: .codex/rules/send-slack.rules\n'
+    return 0
+  fi
+
+  printf '\nCodex can ask again before a send-slack post you already approved, and a\n'
+  printf 'watcher-driven reply has no one to answer that prompt. A project rule in\n'
+  printf '.codex/rules/send-slack.rules lets these commands run without the prompt:\n'
+  printf '  python3 skills/send-slack/slack_send.py send ...\n'
+  printf '  python3 skills/send-slack/slack_send.py post ...\n'
+  printf 'Codex runs allowed commands outside its sandbox (the post needs the network).\n'
+  printf 'send-slack still shows each message and waits for your approval before posting.\n'
+  printf 'Codex loads project rules only once you trust this project, and rules are\n'
+  printf 'experimental in Codex. The file is usually committed, so it applies to everyone.\n'
+  if ! yes_no_prompt "Create .codex/rules/send-slack.rules?"; then
+    printf 'Skipped the Codex send-slack rule. To add it later, put this in\n'
+    printf '.codex/rules/send-slack.rules or ~/.codex/rules/default.rules:\n'
+    print_codex_send_slack_rules | sed 's/^/  /'
+    return 0
+  fi
+
+  if mkdir -p "$(dirname "$rules_file")" && print_codex_send_slack_rules > "$rules_file"; then
+    printf 'Created .codex/rules/send-slack.rules\n'
+  else
+    printf 'Warning: could not write %s\n' "$rules_file" >&2
+  fi
+  return 0
+}
+
 initialize_send_slack_config() {
   local config_file="$repo_root/.llm-wiki/slack/send-slack.env"
 
   if [ -e "$config_file" ]; then
     printf 'Preserved existing send-slack configuration: %s\n' "$config_file"
+    offer_codex_send_slack_rules
     return 0
   fi
 
@@ -644,6 +693,7 @@ SLACK_WEBHOOK_URL=
 EOF
   chmod 600 "$config_file"
   printf 'Created send-slack configuration template: %s\n' "$config_file"
+  offer_codex_send_slack_rules
 }
 
 # The Briefings helpers live in scripts/lib/briefings.sh. Load them when

@@ -29,10 +29,27 @@ The script can:
 
 The generated `.claude/settings.local.json` tells Claude Code to store repository-specific auto-memory in `.claude/memory` inside the project, rather than in Claude Code’s default global memory location.
 
-When `send-slack` is installed, the setup script also adds permission for its
-webhook-send command to `.claude/settings.local.json`, preserving existing
-settings and avoiding duplicate entries. If the file cannot be updated, setup
-prints the permission that must be added manually.
+When `send-slack` is installed, setup offers to add two project permission
+rules to `.claude/settings.json`, so a post you already approved in the
+conversation is not blocked by a second permission check:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 .claude/skills/send-slack/slack_send.py send *)",
+      "Bash(python3 .claude/skills/send-slack/slack_send.py post *)"
+    ]
+  }
+}
+```
+
+The skill still previews every message and waits for your approval. Setup
+merges the rules into an existing file without changing anything else in it,
+and adds nothing unless you say yes. If the file is not valid JSON, setup
+leaves it alone and prints the rules to add by hand. To keep the rules
+personal rather than shared with everyone who uses the wiki, put them in
+`.claude/settings.local.json` instead.
 
 The installer copies optional skills into your active Claude environment. It does not remove them from the source directory.
 Template hashes are tracked in `.llm-wiki/template-manifest.jsonl` so local

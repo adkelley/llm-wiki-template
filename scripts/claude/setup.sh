@@ -625,49 +625,110 @@ write_recall_config() {
     "$collection_name"
 }
 
-ensure_claude_send_slack_permission() {
-  local settings_file="$repo_root/.claude/settings.local.json"
+# Claude Code permission rules for send-slack's two delivery commands, as the
+# installed skill runs them.
+claude_send_slack_rules=(
+  "Bash(python3 .claude/skills/send-slack/slack_send.py send *)"
+  "Bash(python3 .claude/skills/send-slack/slack_send.py post *)"
+)
 
-  if ! python3 - "$settings_file" <<'PY'
-import json
-import sys
+print_claude_send_slack_rules() {
+  printf '  {"permissions": {"allow": [\n'
+  printf '    "%s",\n' "${claude_send_slack_rules[0]}"
+  printf '    "%s"\n' "${claude_send_slack_rules[1]}"
+  printf '  ]}}\n'
+}
+
+# Without an allow rule, Claude Code's permission check can block a send the
+# user already approved in the conversation, and a watcher-driven reply has
+# no one to approve it twice. The skill's own preview-then-approve step stays
+# the safeguard. Offered, never added silently; merged into an existing
+# .claude/settings.json without touching anything else in it.
+offer_claude_send_slack_permission() {
+  local settings_file="$repo_root/.claude/settings.json"
+  local local_file="$repo_root/.claude/settings.local.json"
+  local status
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'Skipped the send-slack permission rules: python3 is not available to edit .claude/settings.json.\n'
+    printf 'To add them by hand, merge this into .claude/settings.json:\n'
+    print_claude_send_slack_rules
+    return 0
+  fi
+
+  # 0: both rules present (in either file); 1: some missing; 2: unreadable.
+  status=0
+  python3 - "$settings_file" "$local_file" "${claude_send_slack_rules[@]}" <<'PY' || status=$?
+import json, sys
 from pathlib import Path
+found = set()
+for name in sys.argv[1:3]:
+    path = Path(name)
+    if not path.exists():
+        continue
+    try:
+        found.update(json.loads(path.read_text(encoding="utf-8"))["permissions"]["allow"])
+    except (KeyError, TypeError):
+        pass
+    except (OSError, ValueError):
+        if name == sys.argv[1]:
+            raise SystemExit(2)
+raise SystemExit(0 if set(sys.argv[3:]) <= found else 1)
+PY
+  if [ "$status" -eq 0 ]; then
+    printf 'Preserved existing send-slack permission rules.\n'
+    return 0
+  fi
+  if [ "$status" -ne 1 ]; then
+    printf 'Skipped the send-slack permission rules: .claude/settings.json is not valid JSON, so setup will not merge into it.\n'
+    printf 'To add them by hand, merge this into its "permissions" section:\n'
+    print_claude_send_slack_rules
+    return 0
+  fi
 
+  printf '\nClaude Code can block a send-slack post even after you approve the text in\n'
+  printf 'the conversation. These project permission rules let approved posts go through:\n'
+  printf '  %s\n' "${claude_send_slack_rules[@]}"
+  printf 'send-slack still shows each message and waits for your approval before posting.\n'
+  printf '.claude/settings.json is usually committed, so the rules apply to everyone using\n'
+  printf 'this wiki. To keep them personal, put them in .claude/settings.local.json instead.\n'
+  if ! yes_no_prompt "Add these rules to .claude/settings.json?"; then
+    printf 'Skipped the send-slack permission rules.\n'
+    return 0
+  fi
+
+  if ! python3 - "$settings_file" "${claude_send_slack_rules[@]}" <<'PY'
+import json, sys
+from pathlib import Path
 path = Path(sys.argv[1])
-permission = "Bash(python3 scripts/optional-skills/send-slack/slack_send.py send *)"
-
-try:
-    data = json.loads(path.read_text(encoding="utf-8"))
-except (OSError, json.JSONDecodeError) as error:
-    print(f"Unable to update Claude permissions in {path}: {error}", file=sys.stderr)
-    raise SystemExit(1)
-
+rules = sys.argv[2:]
+data = {}
+if path.exists():
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        sys.exit(f"Could not read {path}: {error}")
 if not isinstance(data, dict):
-    print(f"Unable to update Claude permissions in {path}: root must be an object", file=sys.stderr)
-    raise SystemExit(1)
-
+    sys.exit(f"{path}: the top level is not a JSON object")
 permissions = data.setdefault("permissions", {})
 if not isinstance(permissions, dict):
-    print(f"Unable to update Claude permissions in {path}: permissions must be an object", file=sys.stderr)
-    raise SystemExit(1)
-
+    sys.exit(f"{path}: \"permissions\" is not a JSON object")
 allow = permissions.setdefault("allow", [])
 if not isinstance(allow, list):
-    print(f"Unable to update Claude permissions in {path}: permissions.allow must be an array", file=sys.stderr)
-    raise SystemExit(1)
-
-if permission not in allow:
-    allow.append(permission)
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    print(f"Added send-slack permission to {path}")
-else:
-    print(f"Preserved existing send-slack permission in {path}")
+    sys.exit(f"{path}: \"permissions.allow\" is not a list")
+added = [rule for rule in rules if rule not in allow]
+allow.extend(added)
+path.parent.mkdir(parents=True, exist_ok=True)
+# write_text truncates in place, so an existing file keeps its mode.
+path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+print(f"Added {len(added)} send-slack permission rule(s) to .claude/settings.json")
 PY
   then
-    printf 'Warning: send-slack was installed, but Claude permission setup did not complete.\n' >&2
-    printf 'Add this permission manually to %s:\n' "$settings_file" >&2
-    printf '  Bash(python3 scripts/optional-skills/send-slack/slack_send.py send *)\n' >&2
+    printf 'Skipped the send-slack permission rules; .claude/settings.json was left unchanged.\n'
+    printf 'To add them by hand, merge this into .claude/settings.json:\n'
+    print_claude_send_slack_rules
   fi
+  return 0
 }
 
 initialize_send_slack_config() {
@@ -675,7 +736,7 @@ initialize_send_slack_config() {
 
   if [ -e "$config_file" ]; then
     printf 'Preserved existing send-slack configuration: %s\n' "$config_file"
-    ensure_claude_send_slack_permission
+    offer_claude_send_slack_permission
     return 0
   fi
 
@@ -690,7 +751,7 @@ SLACK_WEBHOOK_URL=
 EOF
   chmod 600 "$config_file"
   printf 'Created send-slack configuration template: %s\n' "$config_file"
-  ensure_claude_send_slack_permission
+  offer_claude_send_slack_permission
 }
 
 # The Briefings helpers live in scripts/lib/briefings.sh. Load them when

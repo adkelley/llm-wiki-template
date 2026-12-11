@@ -22,6 +22,16 @@ The installer copies optional skills into your active Codex environment. It does
 The `send-slack` skill may prompt Codex for approval before running its
 webhook-send command. Approve the command only after reviewing the target
 database, channel, and message text.
+
+When `send-slack` is installed, setup offers to create
+`.codex/rules/send-slack.rules`, a Codex rule that lets
+`python3 skills/send-slack/slack_send.py send ...` and `post ...` run without
+that second prompt (allowed commands run outside the sandbox, which the
+webhook post needs). The skill still previews every message and waits for your
+approval. Codex loads project rules only for a trusted project, and rules are
+experimental in Codex. Setup never edits an existing rules file; to check the
+rule, run
+`codex execpolicy check --pretty --rules .codex/rules/send-slack.rules -- python3 skills/send-slack/slack_send.py post --top-level`.
 Template hashes are tracked in `.llm-wiki/template-manifest.jsonl` so local
 edits to `AGENT.md` are preserved.
 
