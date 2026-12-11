@@ -241,6 +241,29 @@ frontmatter and before the narrative:
 Use the actual channel, first and last message timestamps, count, and approval
 status. This makes the grouping decision visible and auditable.
 
+### Combining pages that are already recorded
+
+Sometimes separate pages are created and recorded first, and the user later
+approves combining them. After writing the combined page (and marking the old
+pages superseded, per the wiki's instructions), point each message that was
+recorded against an old page at the combined page:
+
+```bash
+python3 scripts/optional-skills/ingest-slack/slack_ingest.py repoint \
+  --database raw/Slack/project-alpha/slackdump_20260912_110311/slackdump.sqlite \
+  --message-ts MESSAGE_TIMESTAMP \
+  --source-path wiki/sources/COMBINED-PAGE.md
+```
+
+Run it once per message. `--channel-id` is optional when the manifest records
+that timestamp in only one channel; `--raw-dir` works as for `record`.
+`repoint` appends a new manifest record with the new `source_path`,
+`supersedes_source_path` and `repointed_at`; earlier lines are never rewritten.
+The latest record for a message wins, so `record` with the combined page is
+then idempotent. `record` against a different page fails and suggests
+`repoint`; do not work around it by editing the manifest. `repoint` refuses a
+message that was never recorded; use `record` for that.
+
 ## Step 5 - Record successful pages
 
 After each source page is successfully created, record every message in the

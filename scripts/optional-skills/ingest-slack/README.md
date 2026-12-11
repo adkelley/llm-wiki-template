@@ -179,6 +179,11 @@ current thread for context.
 that have no user). Rules apply to each message on its own, so a matching bot
 reply never reopens a thread. See `SKILL.md` for the record format.
 
+When separate source pages that were already recorded are later combined, run
+`slack_ingest.py repoint --database PATH --message-ts TS --source-path
+wiki/sources/COMBINED.md` for each message. It appends a superseding manifest
+record; the latest record for a message wins.
+
 Shared Slack messages often have empty text. `messages` and `threads` JSON
 expose the shared content as `shared` and add it to `text_resolved` under a
 "shared from" label. The sharer is the message author; the content's author is

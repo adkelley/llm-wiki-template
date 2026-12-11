@@ -998,6 +998,42 @@ def manifest_path_from_database(
     )
 
 
+def latest_manifest_record(
+    records: list[dict], archive_path: str, channel_id: str, message_ts: str,
+    raw_dir: Path | None = None,
+) -> dict | None:
+    """Return the last manifest record for one message, or None.
+
+    The manifest is append-only. When a message is repointed to a new source
+    page, a later record supersedes the earlier ones, so the latest wins.
+    """
+    latest = None
+    for record in records:
+        archive = record.get("archive_path") or record.get("archive")
+        if archive and raw_dir is not None and archive != archive_path:
+            archive = normalize_archive_identity(archive, raw_dir)
+        if (
+            archive == archive_path
+            and record.get("channel_id") == channel_id
+            and record.get("message_ts") == message_ts
+        ):
+            latest = record
+    return latest
+
+
+def validate_source_path(source_path: Path) -> None:
+    if not source_path.is_file():
+        raise ValueError(f"source-path must be a regular file: {source_path}")
+
+    if source_path.suffix.lower() != ".md":
+        raise ValueError("source-path must be a Markdown file")
+
+    try:
+        source_path.resolve().relative_to((Path("wiki") / "sources").resolve())
+    except ValueError as exc:
+        raise ValueError("source-path must be under wiki/sources/") from exc
+
+
 def serialize_message_for_ingestion(
     message: SlackMessage,
     channel: SlackChannel,
@@ -1608,17 +1644,7 @@ def skip_command(args: argparse.Namespace) -> int:
 
 def record_command(args: argparse.Namespace) -> int:
     source_path = args.source_path
-
-    if not source_path.is_file():
-        raise ValueError(f"source-path must be a regular file: {source_path}")
-
-    if source_path.suffix.lower() != ".md":
-        raise ValueError("source-path must be a Markdown file")
-
-    try:
-        source_path.resolve().relative_to((Path("wiki") / "sources").resolve())
-    except ValueError as exc:
-        raise ValueError("source-path must be under wiki/sources/") from exc
+    validate_source_path(source_path)
 
     if not args.channel_id.strip():
         raise ValueError("channel-id must not be empty")
@@ -1652,18 +1678,12 @@ def record_command(args: argparse.Namespace) -> int:
         raw_dir,
     )
 
-    existing_records = load_manifest_records(manifest_path)
-    existing = next(
-        (
-            item
-            for item in existing_records
-            if (
-                item.get("archive_path") == record["archive_path"]
-                and item.get("channel_id") == record["channel_id"]
-                and item.get("message_ts") == record["message_ts"]
-            )
-        ),
-        None,
+    existing = latest_manifest_record(
+        load_manifest_records(manifest_path),
+        record["archive_path"],
+        record["channel_id"],
+        record["message_ts"],
+        raw_dir,
     )
     if existing is not None:
         if (
@@ -1672,11 +1692,87 @@ def record_command(args: argparse.Namespace) -> int:
         ):
             print("Slack message is already recorded.")
             return 0
+        if existing.get("source_path") != record["source_path"]:
+            raise ValueError(
+                "Slack message is already recorded with a different source page "
+                f"({existing.get('source_path')}). If pages were combined, run "
+                f"repoint --message-ts {record['message_ts']} --source-path "
+                f"{record['source_path']}"
+            )
         raise ValueError("Slack message is already recorded with different metadata")
 
     append_ingested_message(manifest_path, record)
     print(f"Recorded Slack message in {manifest_path}")
 
+    return 0
+
+
+def repoint_command(args: argparse.Namespace) -> int:
+    """Point an already recorded message at a new source page.
+
+    Appends a superseding record instead of rewriting the manifest, so the
+    history of where a message was filed stays visible.
+    """
+    source_path = args.source_path
+    validate_source_path(source_path)
+    try:
+        float(args.message_ts)
+    except ValueError as exc:
+        raise ValueError("message-ts must be a numeric Slack timestamp") from exc
+    if not args.database.is_file():
+        raise ValueError(f"database must be a regular file: {args.database}")
+
+    raw_dir = args.raw_dir
+    archive_path = archive_identity(args.database, raw_dir)
+    manifest_path = manifest_path_from_database(args.database, raw_dir)
+    records = load_manifest_records(manifest_path)
+
+    channel_id = (args.channel_id or "").strip()
+    if not channel_id:
+        channels = sorted(
+            {
+                record.get("channel_id")
+                for record in records
+                if record.get("message_ts") == args.message_ts
+                and record.get("channel_id")
+            }
+        )
+        if len(channels) != 1:
+            raise ValueError(
+                f"Slack message {args.message_ts} is not recorded in {manifest_path}"
+                if not channels
+                else f"Slack message {args.message_ts} is recorded in several "
+                f"channels ({', '.join(channels)}); pass --channel-id"
+            )
+        channel_id = channels[0]
+
+    existing = latest_manifest_record(
+        records, archive_path, channel_id, args.message_ts, raw_dir
+    )
+    if existing is None:
+        raise ValueError(
+            f"Slack message {channel_id} {args.message_ts} is not recorded in "
+            f"{manifest_path}; use record for a message that was never ingested"
+        )
+    if existing.get("source_path") == str(source_path):
+        print(f"Slack message already points at {source_path}.")
+        return 0
+
+    record = {
+        "archive_path": archive_path,
+        "channel_id": channel_id,
+        "message_ts": args.message_ts,
+        "payload_sha256": existing.get("payload_sha256"),
+        "source_path": str(source_path),
+        "ingested_at": existing.get("ingested_at"),
+        "repointed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "supersedes_source_path": existing.get("source_path"),
+    }
+    append_ingested_message(manifest_path, record)
+    print(
+        f"Repointed Slack message {args.message_ts} from "
+        f"{existing.get('source_path')} to {source_path} in {manifest_path}"
+    )
     return 0
 
 
@@ -1916,6 +2012,39 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    repoint_parser = subparsers.add_parser(
+        "repoint",
+        help="Point an already recorded message at a new source page.",
+        description=(
+            "After source pages are combined, append a manifest record that "
+            "points a recorded message at the combined page. The manifest "
+            "stays append-only; the latest record for a message wins."
+        ),
+    )
+    repoint_parser.add_argument(
+        "--database", required=True, type=Path, metavar="PATH",
+        help="Slackdump database containing the message.",
+    )
+    repoint_parser.add_argument(
+        "--raw-dir", type=Path, default=Path("raw"),
+        help="Raw directory containing the archive (default: %(default)s).",
+    )
+    repoint_parser.add_argument(
+        "--channel-id", type=str, metavar="CHANNEL_ID",
+        help=(
+            "Slack channel ID of the message; optional when the manifest "
+            "records the timestamp in only one channel."
+        ),
+    )
+    repoint_parser.add_argument(
+        "--message-ts", required=True, type=str, metavar="TIMESTAMP",
+        help="Recorded Slack message timestamp, for example 1767225600.000100.",
+    )
+    repoint_parser.add_argument(
+        "--source-path", required=True, type=Path, metavar="PATH",
+        help="New Markdown source page under wiki/sources/ for the message.",
+    )
+
     skip_parser = subparsers.add_parser(
         "skip",
         help="Permanently exclude a message or thread from future scans.",
@@ -1979,6 +2108,9 @@ def main() -> int:
 
         case "skip":
             return skip_command(args)
+
+        case "repoint":
+            return repoint_command(args)
 
         case _:
             parser.error(f"Unknown command: {args.command}")

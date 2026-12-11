@@ -1358,6 +1358,108 @@ class SlackArchiveTestCase(unittest.TestCase):
         self.addCleanup(lambda: os.chdir(original_directory))
 
 
+class SlackRepointTests(SlackArchiveTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enter_temporary_directory()
+        self.database_path = self.create_database()
+        sources = Path("wiki") / "sources"
+        sources.mkdir(parents=True)
+        for name in ("first.md", "second.md", "combined.md"):
+            (sources / name).write_text("# Page\n", encoding="utf-8")
+        self.manifest_path = (
+            Path(".llm-wiki") / "slack" / self.database_path.parent.name
+            / "slack-ingest-manifest.jsonl"
+        )
+
+    def run_cli(self, *argv: str) -> int:
+        args = slack_ingest.build_parser().parse_args(list(argv))
+        command = {"record": slack_ingest.record_command,
+                   "repoint": slack_ingest.repoint_command}[args.command]
+        with redirect_stdout(io.StringIO()):
+            return command(args)
+
+    def record(self, ts: str, source: str) -> int:
+        return self.run_cli(
+            "record", "--database", str(self.database_path), "--channel-id", "C1",
+            "--message-ts", ts, "--source-path", f"wiki/sources/{source}",
+        )
+
+    def repoint(self, ts: str, source: str, *extra: str) -> int:
+        return self.run_cli(
+            "repoint", "--database", str(self.database_path),
+            "--message-ts", ts, "--source-path", f"wiki/sources/{source}", *extra,
+        )
+
+    def manifest(self) -> list[dict]:
+        return [json.loads(line) for line in self.manifest_path.read_text().splitlines()]
+
+    def test_repoint_appends_superseding_record(self) -> None:
+        self.record("100.001", "first.md")
+        self.record("100.002", "second.md")
+
+        self.assertEqual(self.repoint("100.002", "combined.md"), 0)
+
+        records = self.manifest()
+        self.assertEqual(len(records), 3)  # append-only: earlier lines kept
+        self.assertEqual(records[1]["source_path"], "wiki/sources/second.md")
+        latest = records[2]
+        self.assertEqual(latest["message_ts"], "100.002")
+        self.assertEqual(latest["channel_id"], "C1")
+        self.assertEqual(latest["source_path"], "wiki/sources/combined.md")
+        self.assertEqual(latest["supersedes_source_path"], "wiki/sources/second.md")
+        self.assertEqual(latest["payload_sha256"], records[1]["payload_sha256"])
+        self.assertEqual(latest["ingested_at"], records[1]["ingested_at"])
+        self.assertTrue(latest["repointed_at"].endswith("Z"))
+
+    def test_record_honours_latest_record_after_repoint(self) -> None:
+        self.record("100.002", "second.md")
+        self.repoint("100.002", "combined.md")
+
+        self.assertEqual(self.record("100.002", "combined.md"), 0)
+        self.assertEqual(len(self.manifest()), 2)
+        with self.assertRaisesRegex(ValueError, "different source page"):
+            self.record("100.002", "second.md")
+
+    def test_record_conflict_suggests_repoint(self) -> None:
+        self.record("100.002", "second.md")
+        with self.assertRaisesRegex(ValueError, "repoint --message-ts 100.002"):
+            self.record("100.002", "combined.md")
+
+    def test_repoint_is_idempotent(self) -> None:
+        self.record("100.002", "second.md")
+        self.repoint("100.002", "combined.md")
+        self.assertEqual(self.repoint("100.002", "combined.md"), 0)
+        self.assertEqual(len(self.manifest()), 2)
+
+    def test_repointed_message_stays_ingested(self) -> None:
+        self.record("100.001", "first.md")
+        self.record("100.002", "second.md")
+        self.repoint("100.002", "combined.md")
+        keys = slack_ingest.load_ingested_message_keys(self.manifest_path, Path("raw"))
+        archive = slack_ingest.archive_identity(self.database_path, Path("raw"))
+        self.assertEqual(
+            keys, {(archive, "C1", "100.001"), (archive, "C1", "100.002")}
+        )
+
+    def test_repoint_rejects_unrecorded_message(self) -> None:
+        self.record("100.001", "first.md")
+        with self.assertRaisesRegex(ValueError, "not recorded"):
+            self.repoint("100.002", "combined.md")
+        with self.assertRaisesRegex(ValueError, "not recorded"):
+            self.repoint("100.002", "combined.md", "--channel-id", "C1")
+
+    def test_repoint_rejects_page_outside_wiki_sources(self) -> None:
+        self.record("100.002", "second.md")
+        Path("outside.md").write_text("# Outside\n", encoding="utf-8")
+        args = slack_ingest.build_parser().parse_args(
+            ["repoint", "--database", str(self.database_path),
+             "--message-ts", "100.002", "--source-path", "outside.md"]
+        )
+        with self.assertRaisesRegex(ValueError, "under wiki/sources"):
+            slack_ingest.repoint_command(args)
+
+
 class SlackSharedMessageTests(SlackArchiveTestCase):
     SHARE_TS = "1765500000.000100"
     ORIGINAL_TS = "1765395540.123400"
