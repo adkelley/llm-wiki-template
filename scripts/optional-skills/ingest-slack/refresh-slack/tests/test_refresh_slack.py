@@ -371,6 +371,52 @@ class RefreshSlackTests(unittest.TestCase):
         self.assertEqual(summary["dedupe"]["exit_code"], 9)
         self.assertEqual(summary["status"], "failed")
 
+    def assert_rejected_without_side_effects(self, result: subprocess.CompletedProcess) -> None:
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.calls.exists(), "Slackdump must not be called")
+        state = self.root / ".llm-wiki" / "slack"
+        self.assertEqual(list(state.iterdir()) if state.exists() else [], [])
+
+    def test_rejects_dot_as_archive(self) -> None:
+        self.make_archive("slackdump_20260920_101010")
+
+        result = self.run_refresh(".")
+
+        self.assert_rejected_without_side_effects(result)
+        self.assertIn("not a Slackdump archive (no slackdump.sqlite): .", result.stderr)
+
+    def test_rejects_empty_archive_path(self) -> None:
+        result = self.run_refresh("")
+
+        self.assert_rejected_without_side_effects(result)
+        self.assertIn("empty archive path", result.stderr)
+
+    def test_channel_folder_with_one_archive_suggests_the_archive(self) -> None:
+        channel = self.raw_slack / "general"
+        channel.mkdir()
+        archive = channel / "slackdump_20261116_135207"
+        archive.mkdir()
+        (archive / "slackdump.sqlite").touch()
+
+        result = self.run_refresh(Path("raw/Slack/general"))
+
+        self.assert_rejected_without_side_effects(result)
+        self.assertIn("no slackdump.sqlite): raw/Slack/general", result.stderr)
+        self.assertIn(
+            "Did you mean raw/Slack/general/slackdump_20261116_135207?", result.stderr
+        )
+
+    def test_folder_without_archive_is_rejected_without_suggestion(self) -> None:
+        empty = self.raw_slack / "not-an-archive"
+        empty.mkdir()
+        (empty / "notes").mkdir()
+
+        result = self.run_refresh(Path("raw/Slack/not-an-archive"))
+
+        self.assert_rejected_without_side_effects(result)
+        self.assertIn("no slackdump.sqlite): raw/Slack/not-an-archive", result.stderr)
+        self.assertNotIn("Did you mean", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

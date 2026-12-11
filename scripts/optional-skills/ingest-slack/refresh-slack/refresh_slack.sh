@@ -214,8 +214,30 @@ refresh_archive() {
     local archive_name
     archive_name="$(basename "${archive%/}")"
 
+    if [[ -z "$archive" ]]; then
+        printf 'Error: empty archive path; pass a Slackdump archive directory or no argument to discover archives under raw/Slack.\n' >&2
+        return 1
+    fi
+
     if [[ ! -d "$archive" ]]; then
         printf 'Error: archive directory not found: %s\n' "$archive" >&2
+        return 1
+    fi
+
+    # Check before running Slackdump or creating any state folder: a parent
+    # folder such as `.` or raw/Slack/<channel> passes -d but is not an archive.
+    if [[ ! -f "$archive/slackdump.sqlite" ]]; then
+        printf 'Error: not a Slackdump archive (no slackdump.sqlite): %s\n' "$archive" >&2
+        local -a nested=()
+        local child
+        for child in "${archive%/}"/*/; do
+            [[ -f "${child}slackdump.sqlite" ]] && nested+=("${child%/}")
+        done
+        if (( ${#nested[@]} == 1 )); then
+            printf 'Did you mean %s?\n' "${nested[0]}" >&2
+        elif (( ${#nested[@]} > 1 )); then
+            printf 'It contains %s archives; pass one of them, or no argument to refresh all.\n' "${#nested[@]}" >&2
+        fi
         return 1
     fi
 

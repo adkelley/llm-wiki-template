@@ -16,6 +16,15 @@ archive:
 1. `slackdump resume <archive>`
 2. `slackdump resume --dedupe <archive>`
 
+Pass the archive directory itself, the one that holds `slackdump.sqlite`
+(for example `raw/Slack/<channel>/slackdump_20261116_135207`), not its channel
+folder, and pass a literal path or no argument rather than a
+`$(dirname "$(find ...)")` substitution, which becomes `.` when `find` finds
+nothing. Before calling Slackdump or writing any state, the script rejects an
+empty argument and any directory without `slackdump.sqlite`, naming the path.
+When that directory holds exactly one archive, the error ends with
+`Did you mean <archive>?`; rerun with that path.
+
 The script streams command output for immediate agent feedback and retains a
 timestamped log plus a machine-readable `latest.json` summary for each archive
 under `.llm-wiki/slack/<archive-directory-name>/refresh/`.
