@@ -4,8 +4,10 @@ description: |
   Find unanswered Slack messages addressed to the configured bot in the LLM
   Wiki's configured Slackdump channel, draft answers using the full thread
   context, and send user-approved answers through that channel's incoming
-  webhook. Trigger when the user asks to check or answer Slack messages
-  addressed to the configured bot or to post an approved message to the configured channel. Do not use this skill for Slack archive
+  webhook. Trigger when the user asks to check, answer or dismiss Slack
+  messages addressed to the configured bot, to reply in a thread of the
+  configured channel, or to post an approved message to the configured
+  channel. Do not use this skill for Slack archive
   ingestion, administration, uploads, reactions, deletion, editing, or broad
   multi-channel messaging.
 ---
@@ -77,8 +79,20 @@ Group each matching message with its full thread context, including parent and
 replies. Resolve author and channel names when available.
 
 Skip messages already recorded as successfully answered in
-`.llm-wiki/slack/send-slack-manifest.jsonl`. Record only after the webhook
-confirms successful delivery; failed or ambiguous sends remain eligible later.
+`.llm-wiki/slack/send-slack-manifest.jsonl`, and messages dismissed as needing
+no reply (see step 3). Record only after the webhook confirms successful
+delivery; failed or ambiguous sends remain eligible later.
+
+```bash
+python3 scripts/optional-skills/send-slack/slack_send.py candidates
+python3 scripts/optional-skills/send-slack/slack_send.py candidates --since 2026-12-01
+python3 scripts/optional-skills/send-slack/slack_send.py candidates --include-dismissed
+```
+
+`--since` takes a Slack ts or an ISO date or time (UTC when no zone is
+given) and lists only mentions at or after it. `--include-dismissed` adds
+dismissed messages back, each flagged `"dismissed": true` with its
+`dismiss_reason` and `dismissed_at`.
 
 ### 3. Draft and preview answers
 
@@ -90,20 +104,70 @@ Ask which candidates to answer and obtain confirmation of the exact answer text
 before sending. The initial request to check Slack is not confirmation for an
 external write.
 
+Decide what each candidate is:
+
+- **A question or comment for the bot** gets a thread reply with `send`.
+- **A request to run a skill** whose output belongs in the channel, such as
+  "@my-bot /today", gets a top-level post with `post --top-level --answers
+  <request ts>` (see step 4). Run that skill and follow its own posting
+  rule; check its SKILL.md for a Slack format or destination.
+- **A message that needs no reply** (a setup or test message, a thank-you,
+  an answer to the bot's own question) is dismissed, so later passes stop
+  listing it:
+
+  ```bash
+  python3 scripts/optional-skills/send-slack/slack_send.py dismiss \
+    --message-ts '1789210991.000123' --reason 'test message, no reply needed'
+  ```
+
+  `dismiss` makes no Slack call and needs no `--confirm`. It appends a
+  `trigger: dismissed` record to the manifest and never rewrites earlier
+  lines. Dismissing a message that is already dismissed changes nothing and
+  reports `already_dismissed`. A dismissed message can still be answered
+  later with `send` if the user changes their mind. Say which messages you
+  propose to dismiss, and why, in the same preview as the drafted answers.
+
 ### 4. Send approved answers
 
-Use the helper for every approved delivery. For a bot candidate, use
-`send --message-ts TS`. For another archived message, use
-`post --message-ts TS`. Both reply under the parent of the selected message.
-For a new top-level message, use `post --top-level --label "<why>"`. `post`
-requires exactly one of `--message-ts` or `--top-level`, so a forgotten
-`--message-ts` can no longer become a top-level post by accident. A
-top-level post whose exact text was already posted to the channel is refused;
-pass `--allow-duplicate` only when the user confirms a repeat is intended.
+Use the helper for every approved delivery. Pick the command by what is
+being answered:
+
+| Situation | Command | Marks a candidate answered |
+|---|---|---|
+| Answer a question to the bot (a candidate) | `send --message-ts TS` | Yes, that candidate |
+| Reply in any thread of the configured channel when the user asks, e.g. under a post that doesn't mention the bot | `post --message-ts TS` | Only if `TS` is itself a candidate |
+| Answer a skill request (e.g. "@my-bot /today") in the channel | `post --top-level --answers TS --label "..."` | Yes, the request `TS` |
+| New top-level message nobody asked for | `post --top-level --label "..."` | No |
+
+Skill requests go to a top-level post; questions go to a thread reply.
+
+`send` only accepts an unanswered bot mention; anything else fails with
+"Message is not an unanswered bot candidate". To reply under a message that
+does not mention the bot, use `post --message-ts`. Both reply under the
+parent of the selected message and record its ts, so the same message is
+not replied to twice. A `post --message-ts` under a message that doesn't
+mention the bot leaves any bot mention elsewhere in that thread listed.
+
+`post` requires exactly one of `--message-ts` or `--top-level`, so a
+forgotten `--message-ts` can no longer become a top-level post by accident.
+`--answers` is only accepted with `--top-level`. It must name a current bot
+candidate (dismissed ones included); the manifest record then carries that
+ts as `message_ts` and `answers`, so `candidates` stops listing the request.
+A top-level post whose exact text was already posted to the channel is
+refused; pass `--allow-duplicate` only when the user confirms a repeat is
+intended.
 
 ```bash
+python3 scripts/optional-skills/send-slack/slack_send.py send \
+  --message-ts '1789210991.000123' --message 'The plan is in the wiki.' --confirm
+
 python3 scripts/optional-skills/send-slack/slack_send.py post \
   --message-ts '1789210991.000123' --message 'Thanks, @example.m.' --confirm
+
+python3 scripts/optional-skills/send-slack/slack_send.py post \
+  --top-level --answers '1789210991.000123' \
+  --label 'today for example.m, request ts 1789210991.000123' \
+  --message 'Briefing for ...' --confirm
 
 python3 scripts/optional-skills/send-slack/slack_send.py post \
   --top-level --label 'weekly check-in summary' \
@@ -119,9 +183,9 @@ as one argument without evaluating it as shell code.
 
 Slack accepts the parent timestamp as `thread_ts`. A successful incoming
 webhook response supplies no new message timestamp. The manifest therefore
-stores the archived target timestamp, or null for a top-level post, a `trigger`
-of `reply` or `top-level` (with the `label` for top-level posts), plus a
-digest of the delivered text. [Slack webhook documentation](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
+stores the archived target timestamp (for a top-level post, the `--answers`
+request or null), a `trigger` of `reply` or `top-level` (with the `label` for
+top-level posts), plus a digest of the delivered text. [Slack webhook documentation](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
 
 The bot's posts do reach the archive at the next Slackdump refresh. `reconcile`
 links each sent record to its archived copy and appends a `reconcile` record
@@ -153,6 +217,41 @@ when present, answer identity, and send time. Never include the webhook URL.
 If sending or manifest recording fails, report the failure and do not claim
 that the answer was delivered or mark it successfully handled.
 
+`dismiss` appends a record with `command: dismiss`, `trigger: dismissed`,
+the message's archive, channel and ts, the `reason`, and `dismissed_at`.
+Dismissals are not answers: they only hide the message from `candidates`.
+
+## Claude Code permission rule
+
+Claude Code may block a `send` or `post` the user has approved in
+conversation, and a watcher-driven sweep cannot stop to ask twice. To let
+approved sends through, add an allow rule to the wiki's
+`.claude/settings.json` (shared with the project) or
+`.claude/settings.local.json` (just you). Use the helper path exactly as the
+agent runs it; for a Claude Code install that is under `.claude/skills/`:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 .claude/skills/send-slack/slack_send.py send *)",
+      "Bash(python3 .claude/skills/send-slack/slack_send.py post *)"
+    ]
+  }
+}
+```
+
+The trailing ` *` matches any arguments (`send:*` is an equivalent spelling).
+Keep the subcommand before the `*`: a rule for `slack_send.py *` would allow
+every subcommand. Add `candidates *`, `dismiss *` and
+`reconcile *` too if you want those local steps to run without a prompt.
+
+The rule only removes Claude Code's prompt. It does not replace this skill's
+safeguard: preview the exact text and destination and get the user's
+approval before every `send` or `post` (or rely on the explicit standing
+permission an ingest sweep's `[slack] auto_reply = true` gives). `--confirm`
+is still required on every send.
+
 ## Safety boundaries
 
 - This is an explicit, on-demand workflow; it is not part of `/scan-raw`.
@@ -160,6 +259,7 @@ that the answer was delivered or mark it successfully handled.
 - Only real Slack user mentions targeting the configured bot trigger
   candidates; ordinary text containing the bot name does not.
 - Every external send requires confirmation of the exact text.
+- Dismissing a candidate is local bookkeeping and makes no Slack call.
 - Send only the specific reply or top-level post approved by the user.
 - Never expose, print, persist, or commit webhook secrets.
 - Never modify Slackdump archives or use Slack OAuth/browser-session credentials.

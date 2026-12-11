@@ -361,5 +361,169 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(args.window_seconds, slack_send.RECONCILE_WINDOW_SECONDS)
 
 
+class DismissAndAnswersTests(unittest.TestCase):
+    """End-to-end over a small archive: one channel, a human and the bot."""
+
+    CONFIG = {"SLACK_CHANNEL_ID": "C1", "SLACK_CHANNEL_NAME": "alpha",
+              "SLACK_BOT_NAME": "my-bot",
+              "SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/test"}
+    TODAY_TS = "1700000000.000100"     # "@my-bot /today", 2023-11-14 22:13 UTC
+    QUESTION_TS = "1700090000.000100"  # "@my-bot where is the plan?", a day later
+    PLAIN_TS = "1700095000.000100"     # no mention
+
+    def setUp(self):
+        import sqlite3
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.raw = self.root / "raw"
+        self.db = self.raw / "Slack" / "project" / "slackdump.sqlite"
+        self.db.parent.mkdir(parents=True)
+        self.manifest = self.root / "manifest.jsonl"
+        connection = sqlite3.connect(self.db)
+        connection.executescript(
+            "CREATE TABLE MESSAGE (ID INTEGER, CHUNK_ID INTEGER, CHANNEL_ID TEXT, TS TEXT,"
+            " PARENT_ID INTEGER, THREAD_TS TEXT, IS_PARENT SMALLINT, TXT TEXT, DATA BLOB);"
+            "CREATE TABLE CHANNEL (ID TEXT, NAME TEXT);"
+            "CREATE TABLE S_USER (ID TEXT, USERNAME TEXT, DATA BLOB);"
+            "CREATE TABLE CHUNK (ID INTEGER, SESSION_ID INTEGER, TYPE_ID INTEGER);"
+            "CREATE TABLE TYPES (ID INTEGER);"
+            "INSERT INTO CHUNK VALUES (1, 1, 0);"
+            "INSERT INTO CHANNEL VALUES ('C1', 'alpha');"
+        )
+        for user_id, name in (("U1", "sam"), ("UBOT", "my-bot")):
+            connection.execute("INSERT INTO S_USER VALUES (?, ?, ?)",
+                               (user_id, name, json.dumps({"name": name})))
+        for row_id, (ts, text) in enumerate((
+            (self.TODAY_TS, "<@UBOT> /today"),
+            (self.QUESTION_TS, "<@UBOT> where is the plan?"),
+            (self.PLAIN_TS, "just a link"),
+        ), 1):
+            connection.execute(
+                "INSERT INTO MESSAGE VALUES (?, 1, 'C1', ?, NULL, NULL, 0, ?, ?)",
+                (row_id, ts, text, json.dumps({"user": "U1"})),
+            )
+        connection.commit()
+        connection.close()
+        for patcher in (patch.object(slack_send, "load_config", return_value=self.CONFIG),
+                        patch.object(slack_send, "MANIFEST_PATH", self.manifest)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_cli(self, *argv):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = slack_send.main([*argv, "--raw-dir", str(self.raw)])
+        return code, json.loads(output.getvalue())
+
+    def candidate_ts(self, *extra):
+        code, result = self.run_cli("candidates", *extra)
+        self.assertEqual(code, 0, result)
+        return [item["message_ts"] for item in result]
+
+    def manifest_records(self):
+        return [json.loads(line) for line in self.manifest.read_text().splitlines()]
+
+    def test_dismiss_hides_candidate_and_include_dismissed_flags_it(self):
+        self.assertEqual(self.candidate_ts(), [self.TODAY_TS, self.QUESTION_TS])
+        with patch.object(slack_send, "send_webhook") as webhook:
+            code, result = self.run_cli("dismiss", "--message-ts", self.TODAY_TS,
+                                        "--reason", "setup test message")
+            webhook.assert_not_called()
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["dismissed"])
+        record = self.manifest_records()[0]
+        self.assertEqual(record["trigger"], "dismissed")
+        self.assertEqual(record["command"], "dismiss")
+        self.assertEqual(record["reason"], "setup test message")
+        self.assertEqual(record["archive_path"], self.db.resolve().as_posix())
+        self.assertEqual(self.candidate_ts(), [self.QUESTION_TS])
+        code, listed = self.run_cli("candidates", "--include-dismissed")
+        flagged = {item["message_ts"]: item for item in listed}
+        self.assertTrue(flagged[self.TODAY_TS]["dismissed"])
+        self.assertEqual(flagged[self.TODAY_TS]["dismiss_reason"], "setup test message")
+        self.assertNotIn("dismissed", flagged[self.QUESTION_TS])
+
+    def test_dismiss_is_append_only_and_repeat_is_a_no_op(self):
+        self.manifest.write_text('{"note": "earlier line kept as is"}\n')
+        self.run_cli("dismiss", "--message-ts", self.TODAY_TS, "--reason", "no reply needed")
+        code, result = self.run_cli("dismiss", "--message-ts", self.TODAY_TS, "--reason", "again")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["already_dismissed"])
+        lines = self.manifest.read_text().splitlines()
+        self.assertEqual(lines[0], '{"note": "earlier line kept as is"}')
+        self.assertEqual(len(lines), 2)
+
+    def test_dismissal_is_not_an_answer(self):
+        self.run_cli("dismiss", "--message-ts", self.TODAY_TS, "--reason", "later")
+        self.assertEqual(slack_send.read_manifest(raw_dir=self.raw), set())
+        with patch.object(slack_send, "send_webhook") as webhook:
+            code, result = self.run_cli("send", "--message-ts", self.TODAY_TS,
+                                        "--message", "Changed my mind", "--confirm")
+        self.assertEqual(code, 0, result)
+        webhook.assert_called_once()
+        self.assertEqual(self.candidate_ts("--include-dismissed"), [self.QUESTION_TS])
+
+    def test_dismiss_validation_errors(self):
+        cases = [
+            (("--message-ts", "not-a-ts", "--reason", "x"), "Slack message ts"),
+            (("--message-ts", self.TODAY_TS, "--reason", "  "), "--reason"),
+            (("--message-ts", self.PLAIN_TS, "--reason", "x"), "not an unanswered bot candidate"),
+        ]
+        for argv, error in cases:
+            code, result = self.run_cli("dismiss", *argv)
+            self.assertEqual(code, 1)
+            self.assertIn(error, result["error"])
+        self.assertFalse(self.manifest.exists())
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            slack_send.build_parser().parse_args(["dismiss", "--message-ts", self.TODAY_TS])
+
+    def test_top_level_answers_marks_request_answered(self):
+        with patch.object(slack_send, "send_webhook") as webhook:
+            code, result = self.run_cli(
+                "post", "--top-level", "--answers", self.TODAY_TS,
+                "--label", "today for sam, request ts " + self.TODAY_TS,
+                "--message", "Briefing...", "--confirm")
+        self.assertEqual(code, 0, result)
+        self.assertIsNone(webhook.call_args.args[2])  # top-level, not a thread reply
+        record = self.manifest_records()[0]
+        self.assertEqual(record["message_ts"], self.TODAY_TS)
+        self.assertEqual(record["answers"], self.TODAY_TS)
+        self.assertIsNone(record["thread_ts"])
+        self.assertEqual(record["trigger"], "top-level")
+        self.assertEqual(self.candidate_ts("--include-dismissed"), [self.QUESTION_TS])
+
+    def test_answers_validation_errors(self):
+        cases = [
+            (("--top-level", "--label", "x", "--answers", "yesterday"), "Slack message ts"),
+            (("--message-ts", self.QUESTION_TS, "--answers", self.TODAY_TS),
+             "only used with --top-level"),
+            (("--top-level", "--label", "x", "--answers", self.PLAIN_TS),
+             "not an unanswered bot candidate"),
+        ]
+        with patch.object(slack_send, "send_webhook") as webhook:
+            for argv, error in cases:
+                code, result = self.run_cli("post", *argv, "--message", "hi", "--confirm")
+                self.assertEqual(code, 1)
+                self.assertIn(error, result["error"])
+            webhook.assert_not_called()
+            self.run_cli("post", "--top-level", "--label", "x", "--answers", self.TODAY_TS,
+                         "--message", "first", "--confirm")
+            code, result = self.run_cli("post", "--top-level", "--label", "x",
+                                        "--answers", self.TODAY_TS,
+                                        "--message", "second", "--confirm")
+        self.assertEqual(code, 1)
+        self.assertIn("not an unanswered bot candidate", result["error"])
+
+    def test_candidates_since_filters_older_mentions(self):
+        self.assertEqual(self.candidate_ts("--since", "2023-11-15"), [self.QUESTION_TS])
+        self.assertEqual(self.candidate_ts("--since", self.TODAY_TS),
+                         [self.TODAY_TS, self.QUESTION_TS])
+        self.assertEqual(self.candidate_ts("--since", "2023-11-16T00:00:00+00:00"), [])
+        code, result = self.run_cli("candidates", "--since", "last week")
+        self.assertEqual(code, 1)
+        self.assertIn("--since", result["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

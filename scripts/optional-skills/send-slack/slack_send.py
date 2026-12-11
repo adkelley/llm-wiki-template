@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Find Slack bot mentions and send confirmed webhook responses."""
+"""Find Slack bot mentions, send confirmed webhook responses, and dismiss
+mentions that need no reply."""
 
 from __future__ import annotations
 
@@ -31,6 +32,9 @@ INGEST_PATHS = (
 CONFIG_PATH = ROOT / ".llm-wiki/slack/send-slack.env"
 MANIFEST_PATH = ROOT / ".llm-wiki/slack/send-slack-manifest.jsonl"
 MENTION_RE = re.compile(r"<@([A-Z0-9]+)>")
+# Slack message timestamps look like "1789210991.000123".
+TS_RE = re.compile(r"^\d+\.\d+$")
+DISMISSED = "dismissed"
 # Slack's ts is assigned on receipt; sent_at is written after curl returns.
 RECONCILE_WINDOW_SECONDS = 120
 
@@ -199,17 +203,32 @@ def handled_key(message, raw_dir: Path) -> tuple[str, str, str]:
 
 
 def read_manifest(
-    path: Path = MANIFEST_PATH, raw_dir: Path = Path("raw")
+    path: Path | None = None, raw_dir: Path = Path("raw")
 ) -> set[tuple[str, str, str]]:
     """Return resolved (archive, channel, message_ts) keys of answered messages.
 
     Records without a triggering message (standalone posts, legacy records)
     cannot be deduped and are skipped. A record that has a message but no
-    archive path is reported with its line number.
+    archive path is reported with its line number. Dismissals are not answers;
+    read them with read_dismissed.
     """
+    return set(_manifest_keys(path, raw_dir, dismissed=False))
+
+
+def read_dismissed(
+    path: Path | None = None, raw_dir: Path = Path("raw")
+) -> dict[tuple[str, str, str], dict]:
+    """Return the latest dismissal record for each dismissed message key."""
+    return _manifest_keys(path, raw_dir, dismissed=True)
+
+
+def _manifest_keys(
+    path: Path | None, raw_dir: Path, dismissed: bool
+) -> dict[tuple[str, str, str], dict]:
+    path = path or MANIFEST_PATH
     if not path.exists():
-        return set()
-    keys = set()
+        return {}
+    keys = {}
     for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
@@ -221,17 +240,20 @@ def read_manifest(
         ts = record.get("message_ts")
         if not (channel and ts):
             continue
+        if (record.get("trigger") == DISMISSED) != dismissed:
+            continue
         archive = record.get("archive_path") or record.get("archive")
         if not archive:
             raise SendSlackError(f"Manifest line {line_no} has message_ts but no archive_path")
-        keys.add((resolve_archive(archive, raw_dir), channel, ts))
+        keys[(resolve_archive(archive, raw_dir), channel, ts)] = record
     return keys
 
 
 def find_duplicate_top_level(
-    answer_sha256: str, channel_id: str, path: Path = MANIFEST_PATH
+    answer_sha256: str, channel_id: str, path: Path | None = None
 ) -> dict | None:
     """Return an earlier top-level record with the same text in this channel."""
+    path = path or MANIFEST_PATH
     if not path.exists():
         return None
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -251,7 +273,8 @@ def find_duplicate_top_level(
     return None
 
 
-def read_manifest_records(path: Path = MANIFEST_PATH) -> list[dict]:
+def read_manifest_records(path: Path | None = None) -> list[dict]:
+    path = path or MANIFEST_PATH
     if not path.exists():
         return []
     records = []
@@ -373,7 +396,40 @@ def reconcile_command(ingest, databases, raw_dir, channel_id, window_seconds) ->
     }
 
 
-def find_candidates(ingest, database, raw_dir, config, validated):
+def parse_since(value: str) -> float:
+    """Return a Slack-style epoch for --since: a Slack ts, or an ISO date/time.
+
+    A date or a time without a zone is read as UTC.
+    """
+    text = value.strip()
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        return float(text)
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        raise SendSlackError(
+            f"--since must be a Slack ts or an ISO date such as 2026-12-01, not {value!r}"
+        ) from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.timestamp()
+
+
+def validate_ts(value: str, option: str) -> str:
+    if not TS_RE.fullmatch(value or ""):
+        raise SendSlackError(f"{option} must be a Slack message ts such as 1789210991.000123")
+    return value
+
+
+def find_candidates(
+    ingest, database, raw_dir, config, validated,
+    include_dismissed: bool = False, since: float | None = None,
+):
+    """List unanswered bot mentions.
+
+    Dismissed messages are left out unless include_dismissed is set, in which
+    case they carry "dismissed": true and the dismissal's reason and time.
+    """
     channel, user_names, aliases = validated
     bot_name = config["SLACK_BOT_NAME"].removeprefix("@").casefold()
     bot_ids = aliases.get(bot_name, set())
@@ -381,6 +437,7 @@ def find_candidates(ingest, database, raw_dir, config, validated):
         raise SendSlackError(f"Configured Slack bot name matched {len(bot_ids)} users; expected one")
     messages = ingest.fetch_canonical_messages(database, channel.channel_id)
     handled = read_manifest(raw_dir=raw_dir)
+    dismissed = read_dismissed(raw_dir=raw_dir)
     groups = ingest.group_messages(messages)
     candidates = []
     for group in groups:
@@ -396,7 +453,12 @@ def find_candidates(ingest, database, raw_dir, config, validated):
         key = handled_key(trigger, raw_dir)
         if key in handled:
             continue
-        candidates.append({
+        dismissal = dismissed.get(key)
+        if dismissal is not None and not include_dismissed:
+            continue
+        if since is not None and float(trigger.message_ts) < since:
+            continue
+        candidate = {
             "archive_path": key[0],
             "channel_id": channel.channel_id,
             "channel_name": channel.name,
@@ -407,11 +469,17 @@ def find_candidates(ingest, database, raw_dir, config, validated):
                 {"ts": m.message_ts, "author": ingest.message_author(user_names, m), "text": m.text}
                 for m in group.messages
             ],
-        })
+        }
+        if dismissal is not None:
+            candidate["dismissed"] = True
+            candidate["dismiss_reason"] = dismissal.get("reason")
+            candidate["dismissed_at"] = dismissal.get("dismissed_at")
+        candidates.append(candidate)
     return candidates
 
 
-def append_manifest(record: dict, path: Path = MANIFEST_PATH) -> None:
+def append_manifest(record: dict, path: Path | None = None) -> None:
+    path = path or MANIFEST_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
@@ -442,16 +510,56 @@ def send_webhook(url: str, text: str, thread_ts: str | None = None) -> None:
         raise SendSlackError("Slack webhook delivery failed: curl is unavailable") from error
 
 
+def dismiss_command(ingest, database, args, config, validated) -> int:
+    """Record that a bot candidate needs no reply. No Slack call is made."""
+    candidates = find_candidates(
+        ingest, database, args.raw_dir, config, validated, include_dismissed=True
+    )
+    selected = next((c for c in candidates if c["message_ts"] == args.message_ts), None)
+    if selected is None:
+        raise SendSlackError("Message is not an unanswered bot candidate")
+    if selected.get("dismissed"):
+        print(json.dumps({
+            "ok": True, "message_ts": args.message_ts, "already_dismissed": True,
+            "dismissed_at": selected.get("dismissed_at"),
+        }))
+        return 0
+    channel = validated[0]
+    record = {
+        "archive_path": selected["archive_path"],
+        "channel_id": channel.channel_id,
+        "message_ts": args.message_ts,
+        "thread_ts": selected["thread_ts"],
+        "command": "dismiss",
+        "trigger": DISMISSED,
+        "reason": args.reason.strip(),
+        "dismissed_at": datetime.now(UTC).isoformat(),
+    }
+    append_manifest(record)
+    print(json.dumps({"ok": True, "message_ts": args.message_ts, "dismissed": True}))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for command in ("candidates", "send", "post", "reconcile"):
+    for command in ("candidates", "send", "post", "reconcile", "dismiss"):
         sub = subparsers.add_parser(command)
         sub.add_argument("--database", type=Path)
         sub.add_argument("--raw-dir", type=Path, default=ROOT / "raw")
     subparsers.choices["reconcile"].add_argument(
         "--window-seconds", type=float, default=RECONCILE_WINDOW_SECONDS,
         help="Largest gap between sent_at and the archived ts (default: %(default)s)")
+    candidates = subparsers.choices["candidates"]
+    candidates.add_argument("--include-dismissed", action="store_true",
+                            help="Also list dismissed messages, flagged \"dismissed\": true")
+    candidates.add_argument("--since",
+                            help="Only list mentions at or after this Slack ts or ISO date (UTC)")
+    dismiss = subparsers.choices["dismiss"]
+    dismiss.add_argument("--message-ts", required=True,
+                         help="Bot candidate that needs no reply")
+    dismiss.add_argument("--reason", required=True,
+                         help="Why no reply is needed; recorded in the manifest")
     send = subparsers.choices["send"]
     send.add_argument("--message-ts", required=True,
                       help="Archived message to reply to in its thread")
@@ -465,6 +573,9 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Send a top-level post even if identical text was already posted")
     post.add_argument("--label",
                       help="Why this top-level post is being made; recorded in the manifest")
+    post.add_argument("--answers", metavar="MESSAGE_TS",
+                      help="With --top-level: the bot candidate this post answers, "
+                           "so candidates stops listing it")
     for command in ("send", "post"):
         sub = subparsers.choices[command]
         sub.add_argument("--message", required=True)
@@ -483,6 +594,20 @@ def main(argv=None) -> int:
             raise SendSlackError("--top-level requires a non-empty --label")
         if args.command == "post" and not top_level and label:
             raise SendSlackError("--label is only used with --top-level")
+        answers = getattr(args, "answers", None)
+        if answers is not None:
+            if not top_level:
+                raise SendSlackError(
+                    "--answers is only used with --top-level; a thread reply "
+                    "already records the message it replies to"
+                )
+            validate_ts(answers, "--answers")
+        if args.command == "dismiss":
+            validate_ts(args.message_ts, "--message-ts")
+            if not args.reason.strip():
+                raise SendSlackError("dismiss requires a non-empty --reason")
+        since = getattr(args, "since", None)
+        since = parse_since(since) if since is not None else None
         ingest = load_ingest_module()
         config = load_config()
         if args.command == "reconcile":
@@ -503,11 +628,20 @@ def main(argv=None) -> int:
         database = discover_database(ingest, args.raw_dir, args.database, config)
         validated = validate_channel(ingest, database, config)
         channel, _, aliases = validated
-        if args.command in {"candidates", "send"}:
-            candidates = find_candidates(ingest, database, args.raw_dir, config, validated)
-            if args.command == "candidates":
-                print(json.dumps(candidates, ensure_ascii=False, indent=2))
-                return 0
+        if args.command == "candidates":
+            candidates = find_candidates(
+                ingest, database, args.raw_dir, config, validated,
+                include_dismissed=args.include_dismissed, since=since,
+            )
+            print(json.dumps(candidates, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "dismiss":
+            return dismiss_command(ingest, database, args, config, validated)
+        if args.command == "send":
+            # A dismissed message can still be answered if the user decides to.
+            candidates = find_candidates(
+                ingest, database, args.raw_dir, config, validated, include_dismissed=True
+            )
             selected = next((item for item in candidates if item["message_ts"] == args.message_ts), None)
             if selected is None:
                 raise SendSlackError("Message is not an unanswered bot candidate")
@@ -523,13 +657,21 @@ def main(argv=None) -> int:
                 if handled_key(target, args.raw_dir) in handled:
                     raise SendSlackError("Reply target already has a recorded response")
                 thread_ts = target.thread_ts or target.message_ts
+            if answers is not None:
+                candidates = find_candidates(
+                    ingest, database, args.raw_dir, config, validated, include_dismissed=True
+                )
+                if not any(item["message_ts"] == answers for item in candidates):
+                    raise SendSlackError(
+                        "--answers is not an unanswered bot candidate; run candidates to check"
+                    )
         if not args.message.strip():
             raise SendSlackError("Message text is empty")
         text = resolve_mentions(args.message, aliases)
         record = {
             "archive_path": resolve_archive(database, args.raw_dir),
             "channel_id": channel.channel_id,
-            "message_ts": args.message_ts,
+            "message_ts": answers if answers is not None else args.message_ts,
             "thread_ts": thread_ts,
             "command": args.command,
             "trigger": "top-level" if top_level else "reply",
@@ -537,6 +679,8 @@ def main(argv=None) -> int:
         }
         if top_level:
             record["label"] = label
+            if answers is not None:
+                record["answers"] = answers
             earlier = (
                 None if args.allow_duplicate
                 else find_duplicate_top_level(record["answer_sha256"], channel.channel_id)
@@ -554,7 +698,7 @@ def main(argv=None) -> int:
             append_manifest(record)
         except OSError:
             raise SendSlackError("Slack accepted the message but manifest recording failed. Do not resend.")
-        print(json.dumps({"ok": True, "message_ts": args.message_ts}))
+        print(json.dumps({"ok": True, "message_ts": record["message_ts"]}))
         return 0
     except (RuntimeError, ValueError, KeyError, OSError, sqlite3.Error) as error:
         detail = f"missing key {error}" if isinstance(error, KeyError) else str(error)
