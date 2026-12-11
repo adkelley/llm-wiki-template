@@ -103,6 +103,9 @@ folders = ["INBOX"]
 max_messages_per_folder = 25
 max_thread_context_messages = 5
 wiki = "your-wiki-name"
+
+[scan]                # optional; keep this table last
+preview_chars = 4000  # decoded body characters per message in scan output
 ```
 
 `accounts` and `folders` must match Himalaya names exactly.
@@ -162,6 +165,26 @@ Scan candidates with message bodies:
 ```bash
 python3 scan_mail.py scan --skill-dir . --include-messages --limit 10
 ```
+
+Each candidate's `message` is decoded for reading, not raw MIME:
+
+```json
+{
+  "headers": {"From": "...", "To": "...", "Cc": null, "Date": "...",
+              "Subject": "...", "Message-ID": "<...>"},
+  "body_text": "Decoded text/plain body, or the HTML rendered as text",
+  "body_source": "text/plain",
+  "body_chars": 812,
+  "body_truncated": false,
+  "body_note": null,
+  "attachments": [{"name": "Term Sheet.pdf", "size": 48213}]
+}
+```
+
+`body_text` is trimmed to `[scan] preview_chars` (default 4000);
+`body_truncated` says when it was. Add `--include-raw` to also get the raw
+source as `message.text`. Messages are still read with Himalaya `--raw`, so
+they stay unread.
 
 Generate a fail-closed decisions template:
 

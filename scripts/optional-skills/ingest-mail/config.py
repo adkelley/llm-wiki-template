@@ -34,6 +34,20 @@ def require_list_str(data: dict, key: str) -> list[str]:
     return value
 
 
+DEFAULT_PREVIEW_CHARS = 4000
+
+
+def scan_preview_chars(data: dict) -> int:
+    """Read the optional `[scan] preview_chars` setting."""
+
+    scan = data.get("scan", {})
+    if not isinstance(scan, dict):
+        raise ConfigError("[scan] must be a table")
+    if "preview_chars" not in scan:
+        return DEFAULT_PREVIEW_CHARS
+    return require_int(scan, "preview_chars")
+
+
 def load_config(skill_dir: Path) -> MailConfig:
     config_path = skill_dir / "config.toml"
     if not config_path.exists():
@@ -53,4 +67,5 @@ def load_config(skill_dir: Path) -> MailConfig:
         project_folder=(
             require_str(data, "project_folder") if "project_folder" in data else None
         ),
+        preview_chars=scan_preview_chars(data),
     )

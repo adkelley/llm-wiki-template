@@ -36,7 +36,7 @@ from models import (
     StateRecord,
 )
 from parsers import parse_message_id, parse_utc_timestamp
-from raw_export import write_raw_candidate
+from raw_export import message_preview, write_raw_candidate
 from state import (
     append_state_records,
     envelope_key,
@@ -61,9 +61,32 @@ def print_json(value: object) -> None:
     print(json.dumps(value, indent=2, sort_keys=True))
 
 
+def scan_result_json(result: ScanResult) -> dict:
+    """Serialize a scan, leaving out `message.text` unless it was requested."""
+
+    data = asdict(result)
+    for candidate in data["candidates"]:
+        message = candidate.get("message")
+        if isinstance(message, dict) and message.get("text") is None:
+            message.pop("text", None)
+    return data
+
+
 def scan_candidates(
-    skill_dir: Path, include_messages: bool = False, limit: int | None = None
+    skill_dir: Path,
+    include_messages: bool = False,
+    limit: int | None = None,
+    include_raw: bool = False,
 ) -> ScanResult:
+    """List new candidate messages. Reads never change the mailbox.
+
+    With include_messages, each candidate's `message` is a decoded preview
+    (six headers, body_text trimmed to `[scan] preview_chars`, attachment
+    names and sizes). The raw source is added as `message.text` only with
+    include_raw, which implies include_messages.
+    """
+
+    include_messages = include_messages or include_raw
     config = load_config(skill_dir)
     records = load_state(skill_dir)
     seen = evaluated_keys(records)
@@ -136,6 +159,10 @@ def scan_candidates(
                     # Read only to compare Message-IDs; keep the output unchanged.
                     message = None
                     message_error = None
+                elif message is not None:
+                    message = message_preview(
+                        message, config.preview_chars, include_raw=include_raw
+                    )
 
                 thread_context = thread_context_for_envelope(
                     envelope,
@@ -427,6 +454,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--message-id")
     parser.add_argument("--new-only", action="store_true")
     parser.add_argument("--include-messages", action="store_true")
+    parser.add_argument(
+        "--include-raw",
+        action="store_true",
+        help="with scan: also return each message's raw source as message.text",
+    )
     parser.add_argument("--limit", type=int)
     parser.add_argument("--decisions")
     parser.add_argument("--to")
@@ -560,6 +592,7 @@ def main(argv: list[str] | None = None) -> int:
                 skill_dir,
                 include_messages=args.include_messages,
                 limit=args.limit,
+                include_raw=args.include_raw,
             )
         except ConfigError as exc:
             print(f"Error loading config: {exc}", file=sys.stderr)
@@ -574,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"State error: {exc}", file=sys.stderr)
             return 5
 
-        print_json(asdict(result))
+        print_json(scan_result_json(result))
         return 0
 
     if args.command == "finalize":

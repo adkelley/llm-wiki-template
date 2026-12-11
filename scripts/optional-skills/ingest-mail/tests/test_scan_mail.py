@@ -947,7 +947,8 @@ class ScanMailTests(unittest.TestCase):
             "Service temporarily unavailable",
             result.candidates[0].message_error,
         )
-        self.assertEqual(result.candidates[1].message.text, "Second body")
+        self.assertEqual(result.candidates[1].message.body_text, "Second body")
+        self.assertIsNone(result.candidates[1].message.text)
         self.assertIsNone(result.candidates[1].message_error)
 
     def test_scan_candidates_reports_scan_window_days(self) -> None:
@@ -1934,6 +1935,231 @@ class OpenAmbiguousTests(unittest.TestCase):
                     scan_mail.export_approved(skill_dir, decisions)
 
         self.assertIn("30-day lookback window", str(raised.exception))
+
+
+
+class ScanMessagePreviewTests(unittest.TestCase):
+    """scan --include-messages returns decoded headers and body, not raw source."""
+
+    ROUTING = (
+        "Received: from mx.example.com by host; spam-score=0\r\n"
+        "DKIM-Signature: v=1; a=rsa-sha256; d=example.com; b=SIGNATURE\r\n"
+        "X-MS-Exchange-Organization-Noise: routing\r\n"
+    )
+    HEADERS = (
+        "From: =?utf-8?q?Ren=C3=A9e_Sender?= <sender@example.com>\r\n"
+        "To: Reader <reader@example.com>\r\n"
+        "Cc: Copy <copy@example.com>\r\n"
+        "Date: Fri, 11 Dec 2026 09:00:00 +0000\r\n"
+        "Subject: =?utf-8?b?UXVhcnRlcmx5IHVwZGF0ZSDigJQgZHJhZnQ=?=\r\n"
+        "Message-ID: <abc123@example.com>\r\n"
+        "MIME-Version: 1.0\r\n"
+    )
+    QUOTED_PRINTABLE = (
+        ROUTING + HEADERS
+        + "Content-Type: text/plain; charset=utf-8\r\n"
+        "Content-Transfer-Encoding: quoted-printable\r\n\r\n"
+        "Caf=C3=A9 meeting moved to Tuesday. The new budget is =E2=82=AC40k and=\r\n"
+        " this line was soft-wrapped.\r\n"
+    )
+    BASE64 = (
+        HEADERS
+        + 'Content-Type: multipart/mixed; boundary="outer"\r\n\r\n'
+        "--outer\r\n"
+        'Content-Type: multipart/alternative; boundary="inner"\r\n\r\n'
+        "--inner\r\n"
+        "Content-Type: text/plain; charset=iso-8859-1\r\n"
+        "Content-Transfer-Encoding: base64\r\n\r\n"
+        "TGEgcul1bmlvbiBlc3QgY29uZmlybellLg==\r\n"
+        "--inner\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n\r\n"
+        "<p>HTML ALTERNATIVE</p>\r\n"
+        "--inner--\r\n"
+        "--outer\r\n"
+        'Content-Type: application/pdf; name="Term Sheet.pdf"\r\n'
+        'Content-Disposition: attachment; filename="Term Sheet.pdf"\r\n'
+        "Content-Transfer-Encoding: base64\r\n\r\n"
+        "QkFTRTY0REFUQQ==\r\n"
+        "--outer--\r\n"
+    )
+    HTML_ONLY = (
+        HEADERS
+        + "Content-Type: text/html; charset=utf-8\r\n"
+        "Content-Transfer-Encoding: quoted-printable\r\n\r\n"
+        "<html><head><style>p { color: red; }</style></head><body>"
+        "<p>Hi team,</p><p>See the <a href=3D\"https://example.com/ts\">term=\r\n"
+        " sheet</a> &amp; notes.</p></body></html>\r\n"
+    )
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.skill = Path(self.temp.name)
+        self.write_config()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write_config(self, extra: str = "") -> None:
+        (self.skill / "config.toml").write_text(
+            "\n".join(
+                [
+                    "lookback_days = 14",
+                    'raw_output_dir = "raw/"',
+                    'accounts = ["personal"]',
+                    'folders = ["INBOX"]',
+                    "max_messages_per_folder = 5",
+                    "max_thread_context_messages = 3",
+                    extra,
+                ]
+            )
+        )
+
+    def envelope(self, eid: str) -> models.Envelope:
+        return models.Envelope(
+            account="personal", folder="INBOX", id=eid, flags=[], subject=f"m{eid}",
+            from_addr=None, to_addrs=[], date=None, has_attachment=False,
+        )
+
+    def run_scan(self, raw_by_id: dict[str, str], *flags: str) -> dict:
+        envelopes = [self.envelope(eid) for eid in raw_by_id]
+
+        def read(account, folder, message_id):
+            return models.Message(account, folder, message_id, raw_by_id[message_id])
+
+        out = io.StringIO()
+        with (
+            mock.patch.object(scan_mail, "himalaya_envelope_list", return_value=envelopes),
+            mock.patch.object(scan_mail, "himalaya_message_read", side_effect=read),
+            redirect_stdout(out),
+        ):
+            code = scan_mail.main(["scan", "--skill-dir", str(self.skill), *flags])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        return {c["envelope"]["id"]: c["message"] for c in data["candidates"]}
+
+    def test_quoted_printable_plain_text_is_decoded(self):
+        message = self.run_scan({"1": self.QUOTED_PRINTABLE}, "--include-messages")["1"]
+
+        self.assertEqual(
+            message["body_text"],
+            "Café meeting moved to Tuesday. The new budget is €40k and this line "
+            "was soft-wrapped.",
+        )
+        self.assertEqual(message["body_source"], "text/plain")
+        self.assertFalse(message["body_truncated"])
+        self.assertIsNone(message["body_note"])
+        self.assertEqual(
+            message["headers"],
+            {
+                "From": "Renée Sender <sender@example.com>",
+                "To": "Reader <reader@example.com>",
+                "Cc": "Copy <copy@example.com>",
+                "Date": "Fri, 11 Dec 2026 09:00:00 +0000",
+                "Subject": "Quarterly update — draft",
+                "Message-ID": "<abc123@example.com>",
+            },
+        )
+        self.assertNotIn("text", message)
+        self.assertNotIn("spam-score", json.dumps(message))
+        self.assertNotIn("DKIM", json.dumps(message))
+
+    def test_base64_multipart_prefers_plain_part_and_lists_attachments(self):
+        message = self.run_scan({"1": self.BASE64}, "--include-messages")["1"]
+
+        self.assertEqual(message["body_text"], "La réunion est confirmée.")
+        self.assertEqual(message["body_source"], "text/plain")
+        self.assertEqual(message["attachments"], [{"name": "Term Sheet.pdf", "size": 10}])
+        self.assertNotIn("QkFTRTY0", json.dumps(message))
+
+    def test_html_only_message_uses_export_rendering(self):
+        message = self.run_scan({"1": self.HTML_ONLY}, "--include-messages")["1"]
+
+        self.assertEqual(message["body_source"], "text/html")
+        expected, _, _ = raw_export.extract_body_text(self.HTML_ONLY)
+        self.assertEqual(message["body_text"], expected)
+        self.assertIn("Hi team,", message["body_text"])
+        self.assertIn("term sheet (https://example.com/ts) & notes.", message["body_text"])
+        self.assertNotIn("color: red", message["body_text"])
+        self.assertNotIn("<p>", message["body_text"])
+
+    def test_body_is_trimmed_to_preview_chars(self):
+        self.write_config("[scan]\npreview_chars = 20")
+        raw = self.HEADERS + "Content-Type: text/plain\r\n\r\n" + "x" * 50 + "\r\n"
+        message = self.run_scan({"1": raw}, "--include-messages")["1"]
+
+        self.assertTrue(message["body_truncated"])
+        self.assertEqual(message["body_chars"], 50)
+        self.assertTrue(message["body_text"].startswith("x" * 20 + "\n\n[Truncated:"))
+        self.assertNotIn("x" * 21, message["body_text"])
+        self.assertIn("20 of 50 characters", message["body_text"])
+
+    def test_preview_chars_defaults_to_4000(self):
+        self.assertEqual(scan_mail.load_config(self.skill).preview_chars, 4000)
+        raw = self.HEADERS + "Content-Type: text/plain\r\n\r\n" + "y" * 4000 + "\r\n"
+        message = self.run_scan({"1": raw}, "--include-messages")["1"]
+        self.assertFalse(message["body_truncated"])
+        self.assertEqual(len(message["body_text"]), 4000)
+
+    def test_invalid_preview_chars_is_a_config_error(self):
+        self.write_config("[scan]\npreview_chars = 0")
+        with self.assertRaisesRegex(scan_mail.ConfigError, "preview_chars"):
+            scan_mail.load_config(self.skill)
+
+    def test_include_raw_adds_raw_source(self):
+        without = self.run_scan({"1": self.QUOTED_PRINTABLE}, "--include-messages")["1"]
+        with_raw = self.run_scan(
+            {"1": self.QUOTED_PRINTABLE}, "--include-messages", "--include-raw"
+        )["1"]
+        raw_only = self.run_scan({"1": self.QUOTED_PRINTABLE}, "--include-raw")["1"]
+
+        self.assertNotIn("text", without)
+        self.assertEqual(with_raw["text"], self.QUOTED_PRINTABLE)
+        self.assertIn("body_text", with_raw)
+        self.assertEqual(raw_only["text"], self.QUOTED_PRINTABLE)
+
+    def test_scan_without_include_messages_has_no_message(self):
+        messages = self.run_scan({"1": self.QUOTED_PRINTABLE})
+        self.assertIsNone(messages["1"])
+
+    def test_bad_part_falls_back_to_empty_body_with_note(self):
+        with mock.patch.object(
+            raw_export, "part_text", side_effect=ValueError("broken part")
+        ):
+            message = self.run_scan({"1": self.QUOTED_PRINTABLE}, "--include-messages")["1"]
+
+        self.assertEqual(message["body_text"], "")
+        self.assertEqual(message["body_source"], "none")
+        self.assertIn("broken part", message["body_note"])
+        self.assertEqual(message["headers"]["Message-ID"], "<abc123@example.com>")
+
+    def test_undecodable_message_never_crashes_the_scan(self):
+        with mock.patch.object(
+            raw_export, "extract_body_parts", side_effect=RuntimeError("parser exploded")
+        ):
+            message = self.run_scan({"1": self.QUOTED_PRINTABLE}, "--include-messages")["1"]
+
+        self.assertEqual(message["body_text"], "")
+        self.assertIn("parser exploded", message["body_note"])
+
+    def test_unknown_charset_still_decodes(self):
+        raw = (
+            self.HEADERS
+            + "Content-Type: text/plain; charset=x-unknown-charset\r\n"
+            "Content-Transfer-Encoding: quoted-printable\r\n\r\n"
+            "Plain words=20here\r\n"
+        )
+        message = self.run_scan({"1": raw}, "--include-messages")["1"]
+        self.assertEqual(message["body_text"], "Plain words here")
+
+    def test_export_still_uses_the_raw_source(self):
+        candidate = models.Candidate(
+            envelope=self.envelope("1"),
+            message=models.Message("personal", "INBOX", "1", self.QUOTED_PRINTABLE),
+            message_error=None,
+            thread_context=[],
+        )
+        content = raw_export.raw_message_text(candidate)
+        self.assertIn("Café meeting moved to Tuesday.", content)
 
 
 if __name__ == "__main__":

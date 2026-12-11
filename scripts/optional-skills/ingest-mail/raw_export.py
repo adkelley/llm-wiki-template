@@ -3,13 +3,22 @@ from __future__ import annotations
 import hashlib
 import re
 from email import message_from_string, policy
+from email.parser import HeaderParser
 from email.message import Message as EmailMessage
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
 from errors import RawWriteError
-from models import Address, Candidate, Envelope, MailConfig, RawWriteResult
+from models import (
+    Address,
+    Candidate,
+    Envelope,
+    MailConfig,
+    Message,
+    MessagePreview,
+    RawWriteResult,
+)
 
 
 def slugify(value: str | None) -> str:
@@ -174,47 +183,146 @@ def html_to_text(html: str) -> str:
 HTML_MARKER = "[Converted from HTML; this message has no plain-text part.]"
 
 
-def extract_body_text(raw_source: str) -> tuple[str | None, list[str], str]:
-    """Return (body text, attachment notes, body source) from a raw message.
+def _part_size(part: EmailMessage) -> int:
+    return len(part.get_payload(decode=True) or b"")
+
+
+def extract_body_parts(
+    raw_source: str,
+) -> tuple[str | None, list[tuple[str, int]], str, list[str]]:
+    """Return (body text, attachments, body source, notes) from a raw message.
 
     text/plain parts are preferred. When a message has no non-empty
     text/plain part, its text/html parts are converted to plain text instead.
     The body source is "text/plain", "text/html" or "none". Base64 attachment
     data and routing headers are dropped; attachments, including inline
-    images, are listed by filename (or content type) and size.
+    images, are returned as (filename or content type, size in bytes).
+    Charset, quoted-printable and base64 decoding is done by the stdlib
+    ``email`` package. A part that cannot be decoded is skipped and described
+    in the notes instead of stopping the whole message.
     """
 
     message = message_from_string(raw_source, policy=policy.default)
     plain: list[str] = []
     html: list[str] = []
-    attachments: list[str] = []
+    attachments: list[tuple[str, int]] = []
+    notes: list[str] = []
 
     for part in message.walk():
         if part.is_multipart():
             continue
-        filename = part.get_filename()
-        content_type = part.get_content_type()
-        if filename or part.get_content_disposition() == "attachment":
-            size = len(part.get_payload(decode=True) or b"")
-            label = filename or content_type
-            attachments.append(f"{label} ({format_size(size)})")
-        elif content_type == "text/plain":
-            plain.append(part_text(part))
-        elif content_type == "text/html":
-            html.append(part_text(part))
-        elif part.get_content_maintype() != "text":
-            # An inline image or other part without a filename, such as an
-            # image referenced from the HTML by Content-ID.
-            size = len(part.get_payload(decode=True) or b"")
-            attachments.append(f"{content_type} ({format_size(size)})")
+        try:
+            content_type = part.get_content_type()
+            filename = part.get_filename()
+            if filename or part.get_content_disposition() == "attachment":
+                attachments.append((filename or content_type, _part_size(part)))
+            elif content_type == "text/plain":
+                plain.append(part_text(part))
+            elif content_type == "text/html":
+                html.append(part_text(part))
+            elif part.get_content_maintype() != "text":
+                # An inline image or other part without a filename, such as an
+                # image referenced from the HTML by Content-ID.
+                attachments.append((content_type, _part_size(part)))
+        except Exception as exc:  # noqa: BLE001 - one bad part must not stop the rest
+            notes.append(f"Skipped an unreadable part: {type(exc).__name__}: {exc}")
 
     pieces = [piece.strip("\n") for piece in plain if piece.strip()]
     if pieces:
-        return "\n\n".join(pieces), attachments, "text/plain"
-    pieces = [text for text in (html_to_text(h) for h in html) if text]
+        return "\n\n".join(pieces), attachments, "text/plain", notes
+    pieces = []
+    for value in html:
+        try:
+            text = html_to_text(value)
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"Could not convert an HTML part: {type(exc).__name__}: {exc}")
+            continue
+        if text:
+            pieces.append(text)
     if pieces:
-        return "\n\n".join(pieces), attachments, "text/html"
-    return None, attachments, "none"
+        return "\n\n".join(pieces), attachments, "text/html", notes
+    return None, attachments, "none", notes
+
+
+def extract_body_text(raw_source: str) -> tuple[str | None, list[str], str]:
+    """Return (body text, attachment notes, body source) from a raw message.
+
+    Attachment notes are "name (size)" strings for the raw file. See
+    extract_body_parts for how the body is chosen.
+    """
+
+    body, attachments, body_source, _notes = extract_body_parts(raw_source)
+    notes = [f"{label} ({format_size(size)})" for label, size in attachments]
+    return body, notes, body_source
+
+
+PREVIEW_HEADERS = ("From", "To", "Cc", "Date", "Subject", "Message-ID")
+
+
+def preview_headers(raw_source: str) -> dict[str, str | None]:
+    """Return the six triage headers, decoded, or None when absent."""
+
+    try:
+        message = message_from_string(raw_source, policy=policy.default)
+    except Exception:  # noqa: BLE001
+        message = None
+    fallback = None
+    headers: dict[str, str | None] = {}
+    for name in PREVIEW_HEADERS:
+        value: str | None
+        try:
+            raw_value = message.get(name) if message is not None else None
+            value = None if raw_value is None else str(raw_value)
+        except Exception:  # noqa: BLE001 - keep the undecoded header instead
+            if fallback is None:
+                fallback = HeaderParser().parsestr(raw_source, headersonly=True)
+            value = fallback.get(name)
+        if value is not None:
+            value = " ".join(value.split()) or None
+        headers[name] = value
+    return headers
+
+
+def message_preview(
+    message: Message, preview_chars: int, include_raw: bool = False
+) -> MessagePreview:
+    """Build the decoded triage view of a message for `scan --include-messages`.
+
+    Uses the same body decoder as export-approved. Never raises: a message
+    whose body cannot be decoded gets an empty body_text and a body_note.
+    """
+
+    notes: list[str] = []
+    try:
+        body, attachments, body_source, notes = extract_body_parts(message.text)
+    except Exception as exc:  # noqa: BLE001
+        body, attachments, body_source = None, [], "none"
+        notes = [f"Could not decode the message body: {type(exc).__name__}: {exc}"]
+    if body is None:
+        notes = ["This message has no readable text/plain or text/html body."] + notes
+
+    body = body or ""
+    body_chars = len(body)
+    truncated = body_chars > preview_chars
+    if truncated:
+        body = (
+            body[:preview_chars].rstrip()
+            + f"\n\n[Truncated: showing {preview_chars} of {body_chars} characters.]"
+        )
+
+    return MessagePreview(
+        account=message.account,
+        folder=message.folder,
+        id=message.id,
+        headers=preview_headers(message.text),
+        body_text=body,
+        body_source=body_source,
+        body_chars=body_chars,
+        body_truncated=truncated,
+        body_note=" ".join(notes) or None,
+        attachments=[{"name": label, "size": size} for label, size in attachments],
+        text=message.text if include_raw else None,
+    )
 
 
 def raw_message_text(candidate: Candidate) -> str:

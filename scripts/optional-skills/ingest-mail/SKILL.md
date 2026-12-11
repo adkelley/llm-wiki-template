@@ -78,6 +78,9 @@ max_messages_per_folder = 100
 max_thread_context_messages = 8
 wiki = "your-wiki-name"
 project_folder = "your-project-folder"  # optional; see Step 10
+
+[scan]                # optional; keep this table last
+preview_chars = 4000  # decoded body characters per message in scan output
 ```
 
 Rules:
@@ -91,6 +94,9 @@ Rules:
 - `project_folder` is optional. It names the mailbox folder where ingested
   messages for this wiki's project may be filed. It is never used unless the
   user approves a move.
+- `[scan] preview_chars` is optional (default 4000). It caps the decoded
+  `body_text` that `scan --include-messages` returns for each message. It
+  does not affect raw export, which always writes the full body.
 
 If the user is unsure about account or folder names, prefer the helper script's
 read-only commands:
@@ -257,6 +263,32 @@ The scanner should return structured JSON containing:
   candidate); the message body is attached to output only with
   `--include-messages`.
 
+With `--include-messages`, each candidate's `message` is a decoded preview for
+triage, not the raw source:
+
+- `headers` - `From`, `To`, `Cc`, `Date`, `Subject` and `Message-ID` only,
+  with encoded words decoded. A missing header is `null`.
+- `body_text` - the decoded `text/plain` part (charset, quoted-printable and
+  base64 handled, nested multipart parts included). An HTML-only message gets
+  the same plain-text rendering `export-approved` writes. Trimmed to
+  `[scan] preview_chars` (default 4000).
+- `body_source` - `text/plain`, `text/html` or `none`.
+- `body_chars` and `body_truncated` - the full decoded length, and whether
+  `body_text` was trimmed. A trimmed body ends with a
+  `[Truncated: showing N of M characters.]` line.
+- `body_note` - `null`, or why the body is empty or incomplete (no readable
+  body, or a part that could not be decoded). A bad part never stops the scan.
+- `attachments` - `{"name", "size"}` objects, size in bytes. Inline images
+  without a filename are named by content type.
+- `text` - the raw RFC 822 source, present only with `--include-raw`.
+
+Triage from `headers` and `body_text`; do not decode `text` by hand. Use
+`--include-raw` (it implies `--include-messages`) only when a decision needs
+something the preview leaves out, such as routing headers. When
+`body_truncated` is true and the rest matters for the decision, rescan that
+batch with a larger `preview_chars` or with `--include-raw` instead of
+guessing.
+
 Use the lightweight scan by default:
 
 ```bash
@@ -282,7 +314,8 @@ remain `ambiguous` or `context_only`.
 
 Message reads must use Himalaya's `--raw` flag. Himalaya leaves messages unseen
 unless `--seen` is explicitly passed, and `--raw` preserves the original RFC
-5322 source for raw export. The scanner uses `last_scan.txt` and `lookback_days` to compute
+5322 source for raw export. The decoded scan preview is built locally from that
+source, so producing it changes nothing in the mailbox. The scanner uses `last_scan.txt` and `lookback_days` to compute
 `scan_window_days`, then asks Himalaya for envelopes with:
 
 ```text

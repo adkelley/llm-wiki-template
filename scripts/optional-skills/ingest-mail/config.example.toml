@@ -8,3 +8,10 @@ wiki = "your-wiki-name"
 # Optional. Mailbox folder where approved, ingested messages may be filed.
 # The skill only moves messages after you approve, and only if this folder exists.
 # project_folder = "your-project-folder"
+
+# Optional. Keep this table at the end of the file: TOML puts every key
+# after a [table] line inside that table.
+[scan]
+# Characters of decoded body text returned per message by
+# `scan --include-messages`. Longer bodies are trimmed and flagged.
+preview_chars = 4000

@@ -13,6 +13,7 @@ class MailConfig:
     max_thread_context_messages: int
     wiki: str | None = None
     project_folder: str | None = None
+    preview_chars: int = 4000
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,27 @@ class Message:
 
 
 @dataclass(frozen=True)
+class MessagePreview:
+    """Decoded triage view of a message, returned by scan --include-messages.
+
+    `text` holds the raw RFC 822 source only when --include-raw is passed;
+    otherwise it is None and left out of the JSON output.
+    """
+
+    account: str
+    folder: str
+    id: str
+    headers: dict[str, str | None]
+    body_text: str
+    body_source: str
+    body_chars: int
+    body_truncated: bool
+    body_note: str | None
+    attachments: list[dict[str, object]]
+    text: str | None = None
+
+
+@dataclass(frozen=True)
 class StateRecord:
     account: str
     folder: str
@@ -56,7 +78,7 @@ class StateRecord:
 @dataclass(frozen=True)
 class Candidate:
     envelope: Envelope
-    message: Message | None
+    message: Message | MessagePreview | None
     message_error: str | None
     thread_context: list[Envelope]
 
