@@ -1022,7 +1022,10 @@ as a normal part of the workflow. Do not wait for the user to ask.
 - Within `.llm-wiki`, never stage `.llm-wiki/slack/*/refresh/` (regenerable
   refresh logs), `.llm-wiki/slack/send-slack.env` (the Slack webhook secret)
   or `.llm-wiki/ingest-sweep/` (local sweep ledger and questions), even if
-  `.gitignore` does not exclude them yet.
+  `.gitignore` does not exclude them yet. The one exception is
+  `.llm-wiki/ingest-sweep/rules.toml`, the wiki's sweep rules, which is
+  committed. If `git status` shows these local files as tracked (modified or
+  deleted), skip them and tell me: rerunning setup offers to untrack them.
 - Write a concise commit message summarizing what was ingested or updated.
 - End every commit message with:
   `Co-Authored-By: {active_llm_model_and_effort} <{llm_company_email}>`

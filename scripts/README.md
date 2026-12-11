@@ -24,6 +24,14 @@ Codex and Claude setup offer the Slack archive skills together, followed by
 `send-slack`. You can install ingestion alone. If you select the sender with
 archive skills missing, setup lists them and offers to install them first.
 
+Setup adds `.gitignore` entries for local state: Slack refresh logs, the
+`send-slack` webhook file, and the `ingest-sweep` ledger (its `rules.toml`
+stays committed). Ignore rules do not untrack files Git already has, so if
+earlier commits included any of them, setup lists those files and offers to
+run `git rm --cached` on them; commit that together with the `.gitignore`
+change. Setup warns if `send-slack.env` was ever committed, because the
+webhook URL stays in history: regenerate the webhook in Slack.
+
 At the end of the optional-skill step, setup lists installed ingest skills
 whose config is missing or still holds template placeholders, such as
 `ingest-just-record/config.md` or a missing `ingest-apple-notes/config.toml`.

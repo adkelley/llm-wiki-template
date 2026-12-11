@@ -683,14 +683,17 @@ initialize_send_slack_config() {
   fi
 
   mkdir -p "$(dirname "$config_file")"
-  umask 077
-  cat > "$config_file" <<'EOF'
+  # The subshell keeps umask 077 from applying to files setup creates later.
+  (
+    umask 077
+    cat > "$config_file" <<'EOF'
 # User-managed send-slack configuration. Replace every placeholder.
 SLACK_CHANNEL_ID=
 SLACK_CHANNEL_NAME=
 SLACK_BOT_NAME=
 SLACK_WEBHOOK_URL=
 EOF
+  )
   chmod 600 "$config_file"
   printf 'Created send-slack configuration template: %s\n' "$config_file"
   offer_codex_send_slack_rules
@@ -723,9 +726,11 @@ initialize_optional_skill() {
   if [ "$skill_name" = "ingest-sweep" ]; then
     # The sweep's ledger, pending questions and lock are local state shared by
     # every agent on this wiki. They are never committed.
+    # rules.toml in the same folder holds the wiki's sweep rules and is
+    # committed.
     mkdir -p "$repo_root/.llm-wiki/ingest-sweep"
-    ensure_gitignore_patterns "LLM Wiki ingest-sweep: local ledger, pending questions and lock" \
-      ".llm-wiki/ingest-sweep/"
+    ensure_ingest_sweep_gitignore
+    offer_untrack_ignored .llm-wiki/ingest-sweep
     configure_briefings_for_skills "$destination_path" "$domain_file"
     return 0
   fi

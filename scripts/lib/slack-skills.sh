@@ -3,34 +3,33 @@ source "$(dirname "${BASH_SOURCE[0]}")/gitignore.sh"
 slack_skill_names=(ingest-slack refresh-slack slackdump slackdump-source slackdump-sqlite3)
 
 # Paths under .llm-wiki/slack/ that must stay out of Git. Refresh logs and
-# latest.json are regenerated on every refresh; send-slack.env holds the
+# latest.json are regenerated on every refresh (.llm-wiki/slack/refresh/ is
+# where older refresh-slack versions wrote them); send-slack.env holds the
 # webhook secret. Manifests, decisions.jsonl and rules.jsonl stay tracked.
-slack_gitignore_patterns=(".llm-wiki/slack/*/refresh/" ".llm-wiki/slack/send-slack.env")
+slack_gitignore_patterns=(".llm-wiki/slack/*/refresh/" ".llm-wiki/slack/refresh/" ".llm-wiki/slack/send-slack.env")
+slack_send_env=".llm-wiki/slack/send-slack.env"
 
 slack_gitignore_checked=false
 
 ensure_slack_gitignore() {
-  local tracked
+  local last_commit
   # Setup can reach this more than once (the Slack bundle, then send-slack's
-  # prerequisite check); report tracked files only once per run.
+  # prerequisite check); check tracked files only once per run.
   [ "$slack_gitignore_checked" = true ] && return 0
   slack_gitignore_checked=true
   ensure_gitignore_patterns "LLM Wiki Slack: regenerable refresh logs and the webhook secret" \
     "${slack_gitignore_patterns[@]}"
 
-  # .gitignore does not untrack files that were committed before.
-  if git -C "$repo_root" rev-parse --git-dir >/dev/null 2>&1; then
-    tracked="$(git -C "$repo_root" ls-files -- '.llm-wiki/slack/*/refresh/*' | head -n 1)"
-    if [ -n "$tracked" ]; then
-      printf 'Note: refresh logs are already tracked in Git. To untrack them and keep the files:\n'
-      printf '  git rm -r --cached --quiet -- '"'"'.llm-wiki/slack/*/refresh/*'"'"'\n'
-    fi
-    if [ -n "$(git -C "$repo_root" ls-files -- .llm-wiki/slack/send-slack.env)" ]; then
-      printf 'Warning: .llm-wiki/slack/send-slack.env is tracked in Git and contains the webhook URL.\n' >&2
-      printf '  Untrack it with: git rm --cached .llm-wiki/slack/send-slack.env\n' >&2
-      printf '  If it was ever pushed, regenerate the webhook in Slack.\n' >&2
-    fi
+  git -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  # A webhook URL that was ever committed stays in history even once the file
+  # is untracked, so anyone with the repository can still post with it.
+  last_commit="$(git -C "$repo_root" log --all --format=%h -1 -- "$slack_send_env" 2>/dev/null || true)"
+  if [ -n "$last_commit" ]; then
+    printf 'Warning: %s has been committed to Git (latest in commit %s).\n' "$slack_send_env" "$last_commit" >&2
+    printf '  It holds the webhook URL, which stays in history after the file is untracked.\n' >&2
+    printf '  Regenerate the webhook in Slack and put the new URL in the file.\n' >&2
   fi
+  offer_untrack_ignored ':(glob).llm-wiki/slack/*/refresh/**' .llm-wiki/slack/refresh "$slack_send_env"
 }
 
 # Older installers copied refresh-slack and the slackdump skills into the
