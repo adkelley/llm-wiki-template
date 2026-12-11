@@ -518,6 +518,96 @@ def message_author(user_names: dict[str, str], message: SlackMessage) -> str:
             or profile.get("id") or "<unknown>")
 
 
+SHARED_FALLBACK_REGEX = re.compile(r"^\[([^\]]+)\]\s+([^:\n]+):\s?(.*)$", re.DOTALL)
+
+
+def is_shared_message_attachment(item: dict) -> bool:
+    """True for an attachment that carries another Slack message.
+
+    Slack marks shares with is_share or is_msg_unfurl. Older exports only
+    leave a fallback such as "[December 10th, 2026 7:39 PM] someuser: text"
+    with a from_url pointing at the original message.
+    """
+    if item.get("is_share") or item.get("is_msg_unfurl"):
+        return True
+    fallback = item.get("fallback")
+    return bool(
+        item.get("from_url")
+        and isinstance(fallback, str)
+        and SHARED_FALLBACK_REGEX.match(fallback)
+    )
+
+
+def shared_messages(
+    message: SlackMessage, user_names: dict[str, str]
+) -> list[dict]:
+    """Content of Slack messages shared into this one, from its attachments.
+
+    The sharer is the message author; "author" here is the original poster.
+    """
+    shared = []
+    for item in message.data.get("attachments") or []:
+        if not isinstance(item, dict) or not is_shared_message_attachment(item):
+            continue
+        parsed = SHARED_FALLBACK_REGEX.match(item.get("fallback") or "")
+        author_id = item.get("author_id")
+        author = (
+            user_names.get(author_id)
+            or item.get("author_name")
+            or item.get("author_subname")
+            or (parsed.group(2).strip() if parsed else None)
+            or author_id
+        )
+        time = None
+        if item.get("ts"):
+            try:
+                time = format_slack_timestamp(str(item["ts"]))
+            except (TypeError, ValueError):
+                time = None
+        if time is None and parsed:
+            time = parsed.group(1).strip()
+        text = item.get("text")
+        if not text and parsed:
+            text = parsed.group(3)
+        if not text:
+            text = item.get("fallback") or ""
+        shared.append(
+            {
+                "author": author,
+                "author_id": author_id,
+                "time": time,
+                "message_ts": str(item["ts"]) if item.get("ts") else None,
+                "channel_id": item.get("channel_id"),
+                "channel_name": item.get("channel_name"),
+                "source_url": item.get("from_url") or item.get("original_url"),
+                "text": text,
+                "text_resolved": resolve_slack_mentions(text, user_names),
+            }
+        )
+    return shared
+
+
+def format_shared_label(shared: dict) -> str:
+    parts = [shared.get("author") or "<unknown>"]
+    if shared.get("time"):
+        parts.append(shared["time"])
+    if shared.get("source_url"):
+        parts.append(shared["source_url"])
+    return "shared from " + ", ".join(parts)
+
+
+def resolved_text_with_shares(
+    message: SlackMessage, user_names: dict[str, str]
+) -> str:
+    """Message text with any shared Slack messages appended under a label."""
+    parts = []
+    if message.text.strip():
+        parts.append(resolve_slack_mentions(message.text, user_names))
+    for shared in shared_messages(message, user_names):
+        parts.append(f"[{format_shared_label(shared)}]\n{shared['text_resolved']}")
+    return "\n\n".join(parts)
+
+
 def resolve_archive_channel(
     connection: sqlite3.Connection, channel_id: str | None = None
 ) -> SlackChannel:
@@ -980,13 +1070,13 @@ def format_message_preview(
     max_preview_length: int | None = 120,
 ) -> str:
     """Render one message; max_preview_length=None keeps the full text."""
+    body = resolved_text_with_shares(message, user_names or {})
     if max_preview_length is None:
-        text = message.text.strip() or "<no text>"
-        text = resolve_slack_mentions(text, user_names).replace("\n", "\n  ")
+        text = body.strip() or "<no text>"
+        text = text.replace("\n", "\n  ")
     else:
-        text = " ".join(message.text.split())
+        text = " ".join(body.split())
         text = text or "<no text>"
-        text = resolve_slack_mentions(text, user_names)
 
         if len(text) > max_preview_length:
             text = text[: max_preview_length - 1].rstrip() + "..."
@@ -1077,7 +1167,8 @@ def message_to_json(
         "bot_id": data.get("bot_id"),
         "subtype": data.get("subtype"),
         "text": message.text,
-        "text_resolved": resolve_slack_mentions(message.text, user_names),
+        "text_resolved": resolved_text_with_shares(message, user_names),
+        "shared": shared_messages(message, user_names),
         "mentions": mentions,
         "files": files,
         "attachments": attachments,
@@ -1128,7 +1219,7 @@ def group_context_to_json(
             "bot_id": likely.message.data.get("bot_id"),
             "seconds_before": round(likely.seconds_before, 3),
             "reasons": likely.reasons,
-            "text_resolved": resolve_slack_mentions(likely.message.text, user_names),
+            "text_resolved": resolved_text_with_shares(likely.message, user_names),
         },
     }
 

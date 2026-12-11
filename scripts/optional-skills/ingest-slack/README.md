@@ -179,6 +179,11 @@ current thread for context.
 that have no user). Rules apply to each message on its own, so a matching bot
 reply never reopens a thread. See `SKILL.md` for the record format.
 
+Shared Slack messages often have empty text. `messages` and `threads` JSON
+expose the shared content as `shared` and add it to `text_resolved` under a
+"shared from" label. The sharer is the message author; the content's author is
+the original poster.
+
 If ingestion is interrupted, successfully recorded messages are omitted from
 later scans and unrecorded messages remain available for the next `/scan-raw`.
 Recording the same message and source path again is idempotent; conflicting

@@ -1358,6 +1358,126 @@ class SlackArchiveTestCase(unittest.TestCase):
         self.addCleanup(lambda: os.chdir(original_directory))
 
 
+class SlackSharedMessageTests(SlackArchiveTestCase):
+    SHARE_TS = "1765500000.000100"
+    ORIGINAL_TS = "1765395540.123400"
+
+    def add_share(self, database_path: Path, attachment: dict, text: str = "") -> None:
+        connection = sqlite3.connect(database_path)
+        try:
+            with connection:
+                connection.execute(
+                    "INSERT INTO MESSAGE (ID, CHUNK_ID, CHANNEL_ID, TS, PARENT_ID, "
+                    "THREAD_TS, IS_PARENT, TXT, DATA) VALUES (60, 1, 'C1', ?, NULL, "
+                    "NULL, 0, ?, ?)",
+                    (self.SHARE_TS, text,
+                     json.dumps({"user": "U1", "text": text, "attachments": [attachment]})),
+                )
+        finally:
+            connection.close()
+
+    def threads_json(self, database_path: Path) -> list[dict]:
+        args = slack_ingest.build_parser().parse_args(
+            ["threads", "--no-prompt", "--format", "json", "--database",
+             str(database_path), "--channel-id", "C1", "--raw-dir", str(self.raw_dir)]
+        )
+        output = io.StringIO()
+        self.enter_temporary_directory()
+        with redirect_stdout(output):
+            slack_ingest.threads_command(args)
+        groups = json.loads(output.getvalue())["archives"][0]["thread_groups"]
+        return [m for g in groups for m in g["messages"]]
+
+    def test_shared_message_content_is_exposed(self) -> None:
+        database_path = self.create_database()
+        self.add_share(database_path, {
+            "is_share": True,
+            "is_msg_unfurl": True,
+            "author_id": "U2",
+            "author_name": "reviewer",
+            "ts": self.ORIGINAL_TS,
+            "channel_id": "C9",
+            "channel_name": "planning",
+            "text": "Draft is ready for <@U1> to review",
+            "fallback": "[December 10th, 2026 7:39 PM] reviewer: Draft is ready",
+            "from_url": "https://example.slack.com/archives/C9/p1765395540123400",
+        })
+
+        share = next(m for m in self.threads_json(database_path)
+                     if m["message_ts"] == self.SHARE_TS)
+
+        self.assertEqual(share["text"], "")
+        self.assertEqual(share["author"], "Example Member")  # the sharer
+        self.assertEqual(len(share["shared"]), 1)
+        shared = share["shared"][0]
+        self.assertEqual(shared["author"], "Example Reviewer")  # original poster
+        self.assertEqual(shared["author_id"], "U2")
+        self.assertEqual(shared["time"], slack_ingest.format_slack_timestamp(self.ORIGINAL_TS))
+        self.assertEqual(shared["channel_name"], "planning")
+        self.assertEqual(
+            shared["source_url"],
+            "https://example.slack.com/archives/C9/p1765395540123400",
+        )
+        self.assertEqual(shared["text_resolved"], "Draft is ready for @Example Member to review")
+        self.assertTrue(share["text_resolved"].startswith("[shared from Example Reviewer, "))
+        self.assertIn("Draft is ready for @Example Member to review", share["text_resolved"])
+
+    def test_fallback_only_share_is_parsed(self) -> None:
+        database_path = self.create_database()
+        self.add_share(database_path, {
+            "fallback": "[December 10th, 2026 7:39 PM] someuser: Ship notes are posted",
+            "from_url": "https://example.slack.com/archives/C9/p1765395540123400",
+        })
+
+        share = next(m for m in self.threads_json(database_path)
+                     if m["message_ts"] == self.SHARE_TS)
+
+        shared = share["shared"][0]
+        self.assertEqual(shared["author"], "someuser")
+        self.assertEqual(shared["time"], "December 10th, 2026 7:39 PM")
+        self.assertEqual(shared["text"], "Ship notes are posted")
+        self.assertEqual(
+            share["text_resolved"],
+            "[shared from someuser, December 10th, 2026 7:39 PM, "
+            "https://example.slack.com/archives/C9/p1765395540123400]\n"
+            "Ship notes are posted",
+        )
+
+    def test_comment_and_share_are_both_kept(self) -> None:
+        database_path = self.create_database()
+        self.add_share(database_path, {
+            "is_share": True, "author_name": "someuser", "text": "original words",
+        }, text="worth reading")
+
+        share = next(m for m in self.threads_json(database_path)
+                     if m["message_ts"] == self.SHARE_TS)
+        self.assertEqual(
+            share["text_resolved"], "worth reading\n\n[shared from someuser]\noriginal words"
+        )
+
+    def test_link_unfurl_is_not_a_share(self) -> None:
+        database_path = self.create_database()
+        self.add_share(database_path, {
+            "title": "Example page", "fallback": "Example page",
+            "from_url": "https://example.com/page", "service_name": "Example",
+        }, text="https://example.com/page")
+
+        share = next(m for m in self.threads_json(database_path)
+                     if m["message_ts"] == self.SHARE_TS)
+        self.assertEqual(share["shared"], [])
+        self.assertEqual(share["text_resolved"], "https://example.com/page")
+
+    def test_text_preview_shows_shared_content(self) -> None:
+        database_path = self.create_database()
+        self.add_share(database_path, {"is_share": True, "author_name": "someuser",
+                                       "text": "original words"})
+        message = next(m for m in slack_ingest.fetch_canonical_messages(database_path, "C1")
+                       if m.message_ts == self.SHARE_TS)
+        preview = slack_ingest.format_message_preview(message, "Example Member", {})
+        self.assertIn("[shared from someuser] original words", preview)
+        self.assertNotIn("<no text>", preview)
+
+
 class SlackBotRuleTests(SlackArchiveTestCase):
     BOT_ID = "B0WEBHOOK"
     PARENT_TS = "1765400000.000100"

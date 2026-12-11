@@ -122,6 +122,20 @@ candidate message also has a `state`: `candidate` for new messages, or
 `ingested` / `skipped` (with `skipped_reason`) for older messages shown because
 a reactivated thread is listed whole. Only `candidate` messages are new.
 
+### Shared messages
+
+When someone shares another Slack message into the channel, the message's own
+`text` is often empty and the shared content sits in its attachments. The
+helper exposes it as `shared` (a list with `author`, `author_id`, `time`,
+`channel_name`, `source_url` and `text`/`text_resolved`) and appends it to
+`text_resolved` under a `[shared from AUTHOR, TIME, LINK]` label. The text view
+shows the same label instead of `<no text>`.
+
+The message's `author` is the person who shared it. The shared content's
+author is the original poster in `shared[].author`. On the source page,
+attribute the words to the original poster, note who shared them and when, and
+keep `source_url` as the link to the original message.
+
 Without `--no-prompt` the helper waits for an interactive selection and will
 hang when run from an agent shell. The user's selection happens in
 conversation, not in the helper. The operation:
