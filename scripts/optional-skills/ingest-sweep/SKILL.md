@@ -77,6 +77,8 @@ Codex session and a Claude session see the same ledger and lock.
 - `/ingest-sweep`: one pass now.
 - `/ingest-sweep every 10m` (or "every 30 minutes", "hourly"): one pass now,
   then start the background watcher (see "Recurring sweeps: the watcher").
+  The interval is the cycle for raw/, mail and the other channels; Slack is
+  checked every 2 minutes whatever the cycle.
   Never use cron, `/loop`, CronCreate or a scheduled task for this: each tick
   would load this whole skill even when nothing is new.
 - If the user gives no interval, run once and offer to start the watcher. Do
@@ -92,24 +94,34 @@ Codex session and a Claude session see the same ledger and lock.
 
 ## Recurring sweeps: the watcher
 
-A recurring sweep is a background watcher plus one sweep per change. The
-watcher, `{skill_dir}/ingest_watch.py`, runs the cheap checks itself at the
-interval the user named:
+A recurring sweep is a background watcher plus one pass per change. The
+watcher, `{skill_dir}/ingest_watch.py`, runs the cheap checks itself on two
+schedules:
 
-- raw/: `ingest_guard.py audit`, keeping `new` files outside `raw/Slack/`
-  and `raw/assets/`, minus `[raw] noise_globs`;
-- mail: ingest-mail `scan` (headers only), minus `[mail] noise_senders`,
-  `noise_subjects` and `other_projects` from this skill's `config.toml`;
-- Slack: `refresh_slack.sh` and `slack_ingest.py threads` for each archive.
+- **Slack, every 2 minutes** (`[slack] check_interval`), whatever the user's
+  cycle: `refresh_slack.sh` and `slack_ingest.py threads` for each archive.
+  A new message, whether or not it mentions the bot, prints
+  `new slack=N - run /ingest-sweep only slack`.
+- **Everything else, at the user's cycle** (`--interval`): raw/ with
+  `ingest_guard.py audit`, keeping `new` files outside `raw/Slack/` and
+  `raw/assets/`, minus `[raw] noise_globs`; and mail with an ingest-mail
+  `scan` (headers only), minus `[mail] noise_senders`, `noise_subjects` and
+  `other_projects` from this skill's `config.toml`. A change prints
+  `new raw=N mail=N - run /ingest-sweep`.
 
 It checks only channels that are installed and not in `disabled`. Apple
-Notes, voice memos and Otter are not polled; the sweep checks them when it
-runs. The watcher prints one line only when the set of pending items or
-errors changes, and nothing otherwise, so quiet checks cost no tokens. It
-skips its checks while `sweep.lock` is under 30 minutes old, and keeps what
-it last reported in `.llm-wiki/ingest-sweep/watch.json`, so a restarted
-watcher does not announce the same items again. An item that waits on the
-user is announced once; the pending questions carry it from there.
+Notes, voice memos and Otter are not polled; a full pass checks them. The
+watcher prints a line only when something new appears or a check starts
+failing, and nothing otherwise, so quiet checks cost no tokens. It skips its
+checks while `sweep.lock` is under 30 minutes old. It keeps what it has
+announced and the time of the last full check in
+`.llm-wiki/ingest-sweep/watch.json`, so a restarted watcher does not repeat
+itself and runs the full check when it is due, not straight away and not
+never. That is what makes cycles of 30 minutes or more work across Monitor's
+30-minute restarts. An item that waits on the user is announced once; the
+pending questions carry it from there. Refreshes started by the watcher keep
+successful refresh logs for 1 day instead of 7, because a 2-minute check
+writes one log per archive per check.
 
 **In Claude Code**, start it with the Monitor tool, from the wiki root:
 
@@ -119,10 +131,16 @@ user is announced once; the pending questions carry it from there.
 
 Then:
 
-1. **On a watcher line** (`ingest-watch HH:MMZ: new raw=… - run
-   /ingest-sweep`), run one sweep pass. The pass holds `sweep.lock`, so the
-   watcher stands aside while it runs. A line with `ERRORS:` is reported to
-   the user like any failed channel; it is never "nothing new".
+1. **On a watcher line**, run the pass it names. The pass holds `sweep.lock`,
+   so the watcher stands aside while it runs. A line with `ERRORS:` is
+   reported to the user like any failed channel; it is never "nothing new".
+   - `... - run /ingest-sweep only slack`: a Slack-only pass. Run Step 0,
+     Step 5 and Step 6 (Finish) only: ingest the new messages, handle
+     replies, then finish as usual. Do not run
+     raw/, mail, Apple Notes, voice or Otter; they wait for the user's cycle.
+     Replies are answered from the wiki as it stands after the last full
+     pass.
+   - `... - run /ingest-sweep`: a full pass over every channel, Slack last.
 2. **On the monitor's expiry notice**, start the watcher again with the same
    command, unless the user stopped it. Monitor ends every watch after at
    most 30 minutes, so this happens about twice an hour. It costs one short
@@ -130,8 +148,9 @@ Then:
 3. **`/ingest-sweep stop`**: stop the monitor (TaskStop with its task ID) and
    do not restart it. Confirm that it stopped.
 
-Tell the user, when starting it, that the watcher ends with the session and
-how to stop it.
+When starting it, tell the user that Slack is checked every 2 minutes and
+the other channels every `<interval>`, that the watcher ends with the
+session, and how to stop it.
 
 **Agents without a background monitor** (for example Codex): run one pass
 and say that recurring sweeps need a background watcher this agent does not
@@ -254,7 +273,11 @@ with the helper's `--list` mode, check each against the guard, and ingest
 transcripts only, never Otter's own summaries. When polling is off, Otter
 stays on request only.
 
-## Step 5 - Slack (always last)
+## Step 5 - Slack (last in a full pass)
+
+In a full pass, Slack runs last, so questions are answered from a wiki that
+already holds this pass's sources. A Slack-only pass from the watcher runs
+this step alone.
 
 For each archive under `raw/Slack/`:
 
@@ -481,6 +504,7 @@ poll = false
 
 [slack]
 auto_reply = false               # post answers to bot mentions without asking
+check_interval = "2m"            # how often the watcher checks Slack
 ```
 
 ## Safety rules

@@ -123,7 +123,8 @@ class IngestWatchTest(unittest.TestCase):
         # a new process (as after a monitor restart) reads the saved state
         self.assertEqual(self.watch(), "")
         (self.wiki / "raw" / "b.md").write_text("b")
-        self.assertIn("new raw=2", self.watch())
+        self.assertEqual(self.watch(), "")  # full check not due yet
+        self.assertIn("new raw=2", self.watch("--full"))
 
     def test_slack_and_assets_folders_are_not_raw_items(self):
         (self.wiki / "raw" / "assets").mkdir()
@@ -145,19 +146,62 @@ class IngestWatchTest(unittest.TestCase):
         ])
         self.assertEqual(self.watch(), "")
         self.add_mail([envelope("4", "client@example.com", "Signed contract")])
-        self.assertIn("mail=1", self.watch())
+        self.assertIn("mail=1", self.watch("--full"))
 
     def test_mail_is_skipped_without_its_config(self):
         self.add_mail([envelope("1", "client@example.com", "Hi")])
         (self.skills / "ingest-mail" / "config.toml").unlink()
         self.assertEqual(self.watch(), "")
 
-    def test_new_slack_messages_are_announced(self):
+    def test_new_slack_messages_wake_a_slack_only_pass_once(self):
         self.add_slack(["1.0", "2.0"])
         out = self.watch()
-        self.assertIn("slack=2", out)
+        self.assertEqual(out.count("\n"), 1)
+        self.assertIn("new slack=2 - run /ingest-sweep only slack", out)
         calls = (self.skills / "refresh-slack" / "calls").read_text().split()
         self.assertEqual(calls, ["raw/Slack/export_1"])
+        self.assertEqual(self.watch(), "")
+        self.add_slack(["1.0", "2.0", "3.0"])
+        self.assertIn("new slack=1 - run /ingest-sweep only slack", self.watch())
+
+    def test_slack_is_checked_every_tick_but_raw_waits_for_its_cycle(self):
+        self.add_slack([])
+        self.watch("--interval", "30m")  # first tick runs the full check
+        (self.wiki / "raw" / "later.md").write_text("later")
+        self.add_slack(["5.0"])
+        out = self.watch("--interval", "30m")
+        self.assertIn("new slack=1", out)
+        self.assertNotIn("raw=", out)
+        self.assertEqual(len((self.skills / "refresh-slack" / "calls").read_text().split()), 2)
+
+    def test_full_check_runs_when_due_after_a_restart(self):
+        self.watch("--interval", "30m")
+        (self.wiki / "raw" / "later.md").write_text("later")
+        self.assertEqual(self.watch("--interval", "30m"), "")
+        state = json.loads((self.state / "watch.json").read_text())
+        state["full"]["checked_epoch"] -= 31 * 60  # as if 31 minutes had passed
+        (self.state / "watch.json").write_text(json.dumps(state))
+        self.assertIn("new raw=1", self.watch("--interval", "30m"))
+
+    def test_slack_items_still_pending_are_not_repeated_by_a_full_check(self):
+        self.add_slack(["1.0"])
+        self.watch()
+        out = self.watch("--full")
+        self.assertNotIn("slack", out)
+
+    def test_watcher_refreshes_keep_logs_for_one_day(self):
+        self.add_slack([])
+        refresh = self.skills / "refresh-slack" / "refresh_slack.sh"
+        refresh.write_text(REFRESH_STUB.replace(
+            'echo "$1" >> "$(dirname "$0")/calls"',
+            'echo "$REFRESH_LOG_RETENTION_DAYS" >> "$(dirname "$0")/calls"'))
+        self.watch()
+        self.assertEqual((self.skills / "refresh-slack" / "calls").read_text().split(), ["1"])
+
+    def test_slack_check_interval_comes_from_config(self):
+        self.write_config('[slack]\ncheck_interval = "1s"\n')
+        self.add_slack([])
+        self.assertIn("check_interval ignored", self.watch())
 
     def test_a_concurrent_refresh_is_not_an_error(self):
         self.add_slack(["1.0"], mode="busy")
@@ -199,7 +243,7 @@ class IngestWatchTest(unittest.TestCase):
         out = self.watch()
         self.assertIn("slack=1", out)
         self.assertNotIn("raw=", out)
-        self.assertEqual(self.watch("--only", "raw"), "")
+        self.assertEqual(self.watch("--only", "raw", "--full"), "")
 
     def test_missing_wiki_is_reported_and_exits(self):
         result = subprocess.run(

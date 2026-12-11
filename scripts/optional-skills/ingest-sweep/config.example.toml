@@ -20,3 +20,4 @@ poll = false                     # true: list recent Otter conversations on ever
 
 [slack]
 auto_reply = false               # true: post answers to messages addressed to the bot without asking
+check_interval = "2m"            # how often the watcher checks Slack, whatever the sweep cycle

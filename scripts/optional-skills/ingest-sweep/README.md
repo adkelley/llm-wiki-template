@@ -8,7 +8,7 @@ that is asked once.
 
 ```text
 /ingest-sweep               one pass now
-/ingest-sweep every 10m     one pass now, then a watcher checks every 10 minutes
+/ingest-sweep every 30m     one pass now, then Slack every 2 minutes and the rest every 30 minutes
 /ingest-sweep stop          stop the watcher
 what did you ingest today?  rundown from the ledger
 ```
@@ -45,15 +45,21 @@ You can also grant either one for the session when you start the watcher
 
 ## Recurring sweeps
 
-`/ingest-sweep every 10m` does not schedule the whole sweep. It starts
-`ingest_watch.py` in the background (Claude Code's Monitor tool). The
-watcher checks `raw/`, mail and Slack at that interval and wakes the agent
-only when something new appears or a check starts failing, so quiet checks
-cost no tokens. Mail matching your `noise_senders`, `noise_subjects` or
-`other_projects` doesn't wake it.
+`/ingest-sweep every 30m` does not schedule the whole sweep. It starts
+`ingest_watch.py` in the background (Claude Code's Monitor tool), which:
+
+- checks Slack every 2 minutes (`[slack] check_interval`), whatever the
+  cycle, and on a new message wakes the agent for a Slack-only pass;
+- checks `raw/` and mail every 30 minutes (the cycle you named), and on
+  something new wakes the agent for a full pass.
+
+Quiet checks print nothing, so they cost no tokens. Mail matching your
+`noise_senders`, `noise_subjects` or `other_projects` doesn't wake it.
 
 - It ends with the session, and Claude Code restarts it about twice an hour
-  (Monitor's 30-minute limit). Each restart is one short notice.
+  (Monitor's 30-minute limit). Each restart is one short notice. The full
+  check still runs on its own schedule across restarts.
+- Watcher refreshes keep successful Slack refresh logs for 1 day.
 - It never runs while a sweep is running.
 - Agents without a background monitor, such as Codex, run single passes.
 

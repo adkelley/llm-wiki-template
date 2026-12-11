@@ -1,25 +1,29 @@
 #!/usr/bin/env python3
 """Background watcher for ingest-sweep.
 
-Runs the cheap checks of a sweep itself and prints one line only when the set
-of pending items or errors changes. Started through the agent's background
-monitor (Claude Code's Monitor tool), every printed line wakes the agent,
-which then runs /ingest-sweep once. Quiet checks print nothing, so they cost
-no model tokens.
+Runs the cheap checks of a sweep itself and prints one line only when
+something new appears or a check starts failing. Started through the agent's
+background monitor (Claude Code's Monitor tool), every printed line wakes the
+agent, which then runs the pass the line names. Quiet checks print nothing,
+so they cost no model tokens.
 
-Checks (only for channels that are installed and not disabled in config.toml):
-- raw:   scripts/wiki/ingest_guard.py audit -> files with status "new"
-- mail:  ingest-mail scan_mail.py scan (headers only) -> candidates, minus
-         [mail] noise_senders, noise_subjects and other_projects
-- slack: refresh-slack refresh_slack.sh, then slack_ingest.py threads ->
-         messages not yet ingested or skipped
+Two schedules (only for channels that are installed and not disabled):
+- Slack, every [slack] check_interval (default 2 minutes): refresh-slack
+  refresh_slack.sh, then slack_ingest.py threads, for each archive under
+  raw/Slack/. A new message prints
+  "new slack=N - run /ingest-sweep only slack".
+- Full check, every --interval (the user's cycle): ingest_guard.py audit for
+  raw/ and an ingest-mail scan (headers only, minus [mail] noise_senders,
+  noise_subjects and other_projects). A change prints
+  "new raw=N mail=N - run /ingest-sweep".
 
-Apple Notes, voice memos and Otter are not polled here; the sweep checks them
-when it runs.
+Apple Notes, voice memos and Otter are not polled here; a full sweep checks
+them when it runs.
 
-State lives in .llm-wiki/ingest-sweep/watch.json (gitignored), so a restarted
-watcher does not announce the same items again. While a sweep holds
-.llm-wiki/ingest-sweep/sweep.lock (under 30 minutes old), checks are skipped.
+State lives in .llm-wiki/ingest-sweep/watch.json (gitignored): what was
+already announced, and when the last full check ran, so a restarted watcher
+neither repeats itself nor runs the full check early or never. While a sweep
+holds .llm-wiki/ingest-sweep/sweep.lock (under 30 minutes old), nothing runs.
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -44,6 +49,11 @@ SKILLS_ROOT = SKILL_DIR.parent
 STALE_LOCK_SECONDS = 30 * 60
 COMMAND_TIMEOUT = 15 * 60
 CHANNELS = ("raw", "mail", "slack")
+FULL_CHANNELS = ("raw", "mail")
+DEFAULT_SLACK_INTERVAL = 120
+# A 2-minute Slack refresh writes a log per archive per check. Keep the logs of
+# successful watcher refreshes for 1 day instead of 7 unless the user set it.
+WATCHER_LOG_RETENTION_DAYS = "1"
 
 
 def emit(line: str) -> None:
@@ -165,10 +175,13 @@ def check_slack(wiki: Path) -> tuple[list[str], list[str], list[str]]:
         archive = database.parent
         name = archive.name
         if refresh.is_file():
+            env = dict(os.environ)
+            env.setdefault("REFRESH_LOG_RETENTION_DAYS", WATCHER_LOG_RETENTION_DAYS)
             try:
                 result = subprocess.run(
                     ["bash", str(refresh), str(archive.relative_to(wiki))],
-                    cwd=wiki, capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
+                    cwd=wiki, env=env, capture_output=True, text=True,
+                    timeout=COMMAND_TIMEOUT,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 errors.append(f"slack-refresh:{name} ({type(exc).__name__})")
@@ -215,21 +228,69 @@ def sweep_lock_age(state_dir: Path) -> float | None:
         return None
 
 
-def check_once(wiki: Path, state_dir: Path, only: list[str] | None = None) -> None:
-    age = sweep_lock_age(state_dir)
-    # errors and alerts are part of the signature, so each is announced once;
-    # notes only ride along when something else is announced.
-    errors, notes = [], []
-    if age is not None:
-        if age < STALE_LOCK_SECONDS:
-            return  # a sweep is running; it will pick everything up
-        errors.append("stale sweep lock (over 30 min old)")
+def signature_of(items: list[str], errors: list[str]) -> str:
+    return hashlib.sha256(
+        "\n".join(sorted(items) + ["--"] + sorted(errors)).encode()
+    ).hexdigest()[:16]
 
-    config, config_note = load_config()
-    if config_note:
-        errors.append(config_note)
-    channels = [c for c in enabled_channels(config) if not only or c in only]
-    items = []
+
+def read_state(state_dir: Path) -> dict:
+    try:
+        state = json.loads((state_dir / "watch.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def write_state(state_dir: Path, state: dict) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "watch.json").write_text(json.dumps(state, indent=1) + "\n")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def slack_interval_from(config: dict) -> tuple[int, str | None]:
+    value = config.get("slack", {}).get("check_interval")
+    if value is None:
+        return DEFAULT_SLACK_INTERVAL, None
+    try:
+        return parse_interval(str(value)), None
+    except argparse.ArgumentTypeError as exc:
+        return DEFAULT_SLACK_INTERVAL, f"[slack] check_interval ignored ({exc})"
+
+
+def slack_tick(wiki: Path, state: dict) -> None:
+    """Check Slack and announce messages not announced before."""
+    previous = state.get("slack", {})
+    announced = set(previous.get("announced", []))
+    items, errors, notes = check_slack(wiki)
+    pending = set(items)
+    new = sorted(pending - announced)
+    error_signature = signature_of([], errors)
+    errors_changed = bool(errors) and error_signature != previous.get("error_signature")
+    # Keep everything still pending as announced. While a check fails, also keep
+    # what was announced before, so a recovered archive is not re-announced.
+    state["slack"] = {
+        "announced": sorted(pending | (announced if errors else set())),
+        "error_signature": error_signature,
+        "checked_at": now_iso(),
+    }
+    if not (new or errors_changed):
+        return
+    line = f"new slack={len(new)}"
+    if errors:
+        line += " ERRORS: " + "; ".join(errors)
+    if notes:
+        line += " NOTE: " + "; ".join(notes)
+    emit(line + " - run /ingest-sweep only slack")
+
+
+def full_tick(wiki: Path, state: dict, config: dict, channels: list[str],
+              alerts: list[str]) -> None:
+    """Check raw/ and mail at the user's cycle."""
+    items, errors = [], list(alerts)
     if "raw" in channels:
         found, failed = check_raw(wiki, config)
         items += found
@@ -238,51 +299,71 @@ def check_once(wiki: Path, state_dir: Path, only: list[str] | None = None) -> No
         found, failed = check_mail(wiki, config)
         items += found
         errors += failed
-    if "slack" in channels:
-        found, failed, skipped = check_slack(wiki)
-        items += found
-        errors += failed
-        notes += skipped
-
-    signature = hashlib.sha256(
-        "\n".join(sorted(items) + ["--"] + sorted(errors)).encode()
-    ).hexdigest()[:16]
-    state_file = state_dir / "watch.json"
-    try:
-        previous = json.loads(state_file.read_text()).get("signature")
-    except (FileNotFoundError, json.JSONDecodeError, AttributeError):
-        previous = None
-    state_dir.mkdir(parents=True, exist_ok=True)
-    state_file.write_text(
-        json.dumps(
-            {
-                "signature": signature,
-                "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "counts": {c: sum(i.startswith(c + ":") for i in items) for c in channels},
-                "errors": errors,
-            }
-        )
-        + "\n"
-    )
-
+    signature = signature_of(items, errors)
+    previous = state.get("full", {}).get("signature")
+    state["full"] = {
+        "signature": signature,
+        "checked_at": now_iso(),
+        "checked_epoch": time.time(),
+        "counts": {c: sum(i.startswith(c + ":") for i in items) for c in channels},
+        "errors": errors,
+    }
     if signature == previous or not (items or errors):
         return
-    counts = " ".join(
-        f"{c}={sum(i.startswith(c + ':') for i in items)}" for c in channels
-    )
+    counts = " ".join(f"{c}={sum(i.startswith(c + ':') for i in items)}" for c in channels)
     line = f"new {counts}"
     if errors:
         line += " ERRORS: " + "; ".join(errors)
-    if notes:
-        line += " NOTE: " + "; ".join(notes)
     emit(line + " - run /ingest-sweep")
+
+
+def full_check_due(state: dict, interval: int) -> bool:
+    last = state.get("full", {}).get("checked_epoch")
+    return not isinstance(last, (int, float)) or time.time() - last >= interval
+
+
+def tick(wiki: Path, state_dir: Path, interval: int, only: list[str] | None,
+         force_full: bool = False) -> int:
+    """Run the Slack check, and the full check when it is due.
+
+    Returns the number of seconds until the next tick."""
+    config, config_note = load_config()
+    slack_interval, interval_note = slack_interval_from(config)
+    channels = [c for c in enabled_channels(config) if not only or c in only]
+    slack_on = "slack" in channels
+    full_channels = [c for c in channels if c in FULL_CHANNELS]
+
+    alerts = [note for note in (config_note, interval_note) if note]
+    age = sweep_lock_age(state_dir)
+    if age is not None:
+        if age < STALE_LOCK_SECONDS:
+            # A sweep is running; it will pick everything up. Check again soon.
+            return slack_interval if slack_on else min(interval, DEFAULT_SLACK_INTERVAL)
+        alerts.append("stale sweep lock (over 30 min old)")
+
+    state = read_state(state_dir)
+    if slack_on:
+        slack_tick(wiki, state)
+    if full_channels and (force_full or full_check_due(state, interval)):
+        full_tick(wiki, state, config, full_channels, alerts)
+    elif alerts and not full_channels:
+        emit("ERRORS: " + "; ".join(alerts) + " - run /ingest-sweep")
+    write_state(state_dir, state)
+
+    if slack_on:
+        return slack_interval
+    last = state.get("full", {}).get("checked_epoch", time.time())
+    return max(60, int(interval - (time.time() - last)))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--interval", type=parse_interval, default=600,
-                        help="time between checks, e.g. 10m (default 10m)")
-    parser.add_argument("--once", action="store_true", help="run one check and exit")
+                        help="the user's cycle for raw/ and mail, e.g. 30m (default 10m)")
+    parser.add_argument("--once", action="store_true",
+                        help="run one tick (Slack, plus the full check if due) and exit")
+    parser.add_argument("--full", action="store_true",
+                        help="with --once: run the full check now even if not due")
     parser.add_argument("--wiki", type=Path, help="wiki root (default: found from here)")
     parser.add_argument("--only", help="comma-separated channels to check: raw,mail,slack")
     args = parser.parse_args(argv)
@@ -295,13 +376,14 @@ def main(argv: list[str] | None = None) -> int:
     state_dir = wiki / ".llm-wiki" / "ingest-sweep"
 
     while True:
+        wait = DEFAULT_SLACK_INTERVAL
         try:
-            check_once(wiki, state_dir, only)
+            wait = tick(wiki, state_dir, args.interval, only, force_full=args.full)
         except Exception as exc:  # a failed check must never end the watcher silently
             emit(f"ERRORS: watcher check failed ({type(exc).__name__}: {exc}) - run /ingest-sweep")
         if args.once:
             return 0
-        time.sleep(args.interval)
+        time.sleep(wait)
 
 
 if __name__ == "__main__":
