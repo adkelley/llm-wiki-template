@@ -134,6 +134,21 @@ Post only when the user asks for it, or when the wiki's instructions set up a
 scheduled `/today` post. Send through the `send-slack` skill as a top-level
 post. Never paste the terminal template into Slack.
 
+The top-level rule also applies when the request arrives in Slack, for example
+a message that mentions the bot with "/today" or "today" and is picked up by a
+sweep or by `send-slack`. Treat that message as a skill request, not a
+question: run this skill, then post the briefing top-level in the channel,
+never as a thread reply to the asking message. Record which message it
+answers so the request is not answered again:
+
+```
+post --top-level --answers <request ts> --label "today briefing YYYY-MM-DD"
+```
+
+The request counts as the user asking to post. It is not approval of the
+text: still preview and wait for approval as below, unless the wiki's
+instructions pre-authorize it.
+
 #### Slack template
 
 The Slack version has the same structure and icons as the terminal version,
@@ -221,7 +236,8 @@ preview is the only chance to fix content or format.
 2. Wait for explicit approval, as `send-slack` requires. A scheduled post may
    skip this only when the wiki's instructions pre-authorize it.
 3. Send it with `send-slack`, for example
-   `post --top-level --label "today briefing YYYY-MM-DD"`.
+   `post --top-level --label "today briefing YYYY-MM-DD"`. For a request made
+   in Slack, add `--answers <request ts>`.
 4. If the post fails, report the failure. Do not resend a near-duplicate to
    fix the formatting of a post that already went out.
 
